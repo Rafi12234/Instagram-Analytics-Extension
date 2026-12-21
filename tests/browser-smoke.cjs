@@ -6,15 +6,14 @@ const fs=require('node:fs');
 const os=require('node:os');
 const path=require('node:path');
 const root=path.resolve(__dirname,'..');
-function fixture(own=true,ambiguous=false){
+function fixture(own=true,ambiguous=false,modern=false){
 return `<!doctype html><html><head><style>body{font-family:sans-serif} [role=dialog]{padding:10px;border:1px solid;max-height:400px} a,button{margin:8px;display:inline-block}</style></head><body>
-<main><header><h1>myaccount</h1>${own?'<a href="/accounts/edit/">Edit profile</a>':''}
-<a href="/myaccount/followers/" id="followers"><span title="2">2</span> followers</a>
-<a href="/myaccount/following/" id="following"><span title="2">2</span> following</a></header></main>
+<article><section><h1>myaccount</h1>${own?(modern?'<div><span>Edit profile</span></div>':'<a href="/accounts/edit/">Edit profile</a>'):''}
+${modern?'<div role="button" id="followers"><span>2</span> followers</div><div role="button" id="following"><span>2</span> following</div>':'<a href="/myaccount/followers/" id="followers"><span title="2">2</span> followers</a><a href="/myaccount/following/" id="following"><span title="2">2</span> following</a>'}</section></article>
 <script>
 let following=['alice','bob']; let followers=['alice','carl'];
 for(const kind of ['followers','following'])document.getElementById(kind).onclick=e=>{
-e.preventDefault(); const d=document.createElement('section');d.setAttribute('role','dialog');d.innerHTML='<input placeholder="Search"><div id="rows"></div>'; document.body.append(d);
+e.preventDefault(); const d=document.createElement('section');d.setAttribute('role','dialog');d.innerHTML='<h2>'+kind+'</h2><input placeholder="Search"><div id="rows"></div>'; document.body.append(d);
 function render(){const q=d.querySelector('input').value;const rows=d.querySelector('#rows');rows.replaceChildren();
 for(const n of (kind==='followers'?followers:following).filter(n=>n.includes(q))){
 const r=document.createElement('div');r.innerHTML='<a href="/'+n+'/">'+n+'</a><button>Following</button>';rows.append(r);
@@ -74,5 +73,8 @@ try{
  html=fixture(true,true);await ig.reload();out=await invoke('unfollow',{owner:'myaccount',target:'bob'});
  assert.equal(out.ok,false);assert.equal(out.manual,true);assert.equal(await ig.getByRole('button',{name:'Unfollow',exact:true}).count(),1);
  console.log('PASS: ambiguous confirmation left untouched for manual review');
+ html=fixture(true,false,true);await ig.reload();out=await invoke('scan',{owner:'myaccount',kind:'followers'});
+ assert.equal(out.ok,true,out.message);assert.deepEqual(out.items.map(x=>x.username),['alice','carl']);
+ console.log('PASS: modern profile layout without header or anchor count controls');
 }finally{if(browser)await browser.close();fs.rmSync(temp,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1;});

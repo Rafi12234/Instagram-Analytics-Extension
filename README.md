@@ -14,10 +14,14 @@ A Chrome Manifest V3 extension for your own Instagram account. It compares compl
 
 1. Log in to your own account on [instagram.com](https://www.instagram.com/). Set Instagram's display language to English for the live scan.
 2. Enter your exact Instagram username in Followback, then click **Scan Instagram**. Approve the optional Instagram-only site access prompt.
-3. Leave the opened Instagram tab alone while your Followers and Following lists load. The tab closes on completion or cancellation. The dashboard saves a snapshot only when both list totals match their expected counts.
+3. Leave the opened Instagram tab alone while your Followers and Following lists load. The tab closes on completion or cancellation; on an error it stays open for inspection. If a purple Followback prompt appears, click the requested Followers or Following control in Instagram. The dashboard saves a snapshot only when both list totals match their expected counts.
 4. Open **Not following back** to see people you follow who do not follow you. **Lost follow-backs** shows people who were mutual in a previous snapshot, have since stopped following you, and are still followed by you.
 5. Scan again later to detect changes. **History** records detected additions/removals, when we observed them, and verified individual unfollows.
 6. Click **Unfollow** next to an account in either main category. The extension opens your own Following list, locates the exact username and clicks its Following control. When Instagram presents an unambiguous confirmation containing that username, it clicks Unfollow. If Instagram's confirmation cannot be safely identified, review and finish in the opened Instagram tab, then scan again. It only removes the account from the local list if a visible Follow/Follow Back button verifies the change. No bulk unfollows, scheduled mutations or retries.
+
+## Troubleshooting version 1.0.1
+
+If updating an already installed copy, overwrite the files in the same unpacked extension folder and click **Reload** on its card at `chrome://extensions/`. Reopen the dashboard; its local history remains intact. Version 1.0.1 accepts modern profile layouts, non-link count controls, and a guided manual opening fallback.
 
 ## If scanning fails
 
@@ -42,7 +46,7 @@ A supported fallback works without Instagram page access:
 
 ## Development
 
-`npm test` runs the pure snapshot/export logic tests using Node.js 20 or later. `npm run check` checks module syntax. An optional browser smoke test is provided: run `npm install --no-save playwright`, `npx playwright install chromium`, and `node tests/browser-smoke.cjs`. The pure tests and syntax checks passed in the development workspace; its Chromium binary was missing so the browser smoke test could not run there.
+`npm test` runs the pure snapshot/export logic tests using Node.js 20 or later. `npm run check` checks module syntax. An optional browser smoke test is provided: run `npm install --no-save playwright`, `npx playwright install chromium`, and `node tests/browser-smoke.cjs`. The 13 data and simulated DOM tests plus syntax checks passed in the development workspace; its Chromium binary was missing so the browser smoke test could not run there.
 
 - `manifest.json` — Chrome extension configuration
 - `background.js` — opens the dashboard

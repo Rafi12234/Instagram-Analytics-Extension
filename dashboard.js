@@ -142,11 +142,11 @@ async function runScan(){
   try{
     if(!await allowInstagram())throw Error('Instagram site access is required to scan. You can still import a JSON export.');
     checkTask(current);
-    showStatus('Scanning followers — keep the Instagram tab open until the scan completes.','info',true);
+    showStatus('Scanning followers — keep the Instagram tab open. If Followback asks you to click Followers, click it on your profile.','info',true);
     await openTab(current,profile(owner));
     const followers=await execute(current,owner,'scan',{kind:'followers',expected:counts.followers});
     if(!followers.ok)throw Error(followers.message);
-    showStatus('Collected '+followers.total+' followers. Scanning following list…','info',true);
+    showStatus('Collected '+followers.total+' followers. Scanning following list — click Following if requested.','info',true);
     await chrome.tabs.update(current.tab,{url:profile(owner)});
     // Wait for the old page (and its dialog) to unload.
     await delay(900);
@@ -156,8 +156,8 @@ async function runScan(){
     const next=commitSnapshot(state,{owner,at:new Date().toISOString(),source:'scan',followers:followers.items,following:following.items});
     await save(next);
     showStatus('Scan complete. '+followers.total+' followers and '+following.total+' following verified.','success');
-  }catch(error){showStatus(current.cancelled?'Scan cancelled. Previous snapshot preserved.':error.message,'error');}
-  finally{await finish(current);}
+  }catch(error){showStatus(current.cancelled?'Scan cancelled. Previous snapshot preserved.':error.message+(current.tab!=null?' Your Instagram tab is left open for inspection.':''),'error');}
+  finally{await finish(current,!current.cancelled&&$('status').classList.contains('error'));}
 }
 async function runUnfollow(target){
   if(task||!categories(state).nonFollowers.some(x=>x.username===target))return;

@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {instagramPage} from '../instagram.js';
+
+// Lightweight DOM fixture for the scanner's selectors. This does not emulate
+// Instagram's network, login, React runtime, or an actual browser layout.
+class Element {
+  constructor(tag,attrs={},value=''){this.tag=tag;this.attrs={...attrs};this.valueText=value;this.children=[];this.parentElement=null;this.style={};this.clientHeight=100;this.scrollHeight=100;this.isConnected=true;}
+  get textContent(){return [this.valueText,...this.children.map(e=>e.textContent)].filter(Boolean).join(' ');}
+  get innerText(){return this.textContent;}
+  get title(){return this.getAttribute('title')||'';}
+  getAttribute(key){return this.attrs[key]??null;}
+  setAttribute(k,v){this.attrs[k]=v;}
+  append(...els){for(const el of els){el.parentElement=this;el.isConnected=true;this.children.push(el);}}
+  remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(e=>e!==this);this.isConnected=false;}
+  getClientRects(){return this.isConnected?[{}]:[];}
+  contains(other){return other===this||this.children.some(e=>e.contains(other));}
+  matches(selector){return selector.split(',').some(part=>{
+    const match=part.trim().match(/^([a-z0-9-]+)?(?:\[([^\]=* ]+)(?:(\*?=)"([^"]*)"(?: i)?)?\])?$/i);
+    if(!match)return false;
+    const [,tag,attr,op,val]=match;
+    if(tag&&tag!==this.tag)return false;
+    if(!attr)return true;
+    const a=this.getAttribute(attr);
+    if(a===null)return false;
+    return !op||(op==='*='?a.toLowerCase().includes(val.toLowerCase()):a===val);
+  });}
+  querySelectorAll(selector){return this.children.flatMap(c=>[...(c.matches(selector)?[c]:[]),...c.querySelectorAll(selector)]);}
+  querySelector(selector){return this.querySelectorAll(selector)[0]||null;}
+  closest(selector){for(let e=this;e;e=e.parentElement)if(e.matches(selector))return e;return null;}
+  click(){this.onClick?.();}
+}
+const el=(tag,attrs,text,...children)=>{let e=new Element(tag,attrs,text);e.append(...children);return e;};
+function fixture({modern=false,own=true,count=2,kind='followers'}={}){
+  const body=el('body'),doc=el('document',{},'',body);
+  doc.body=body;doc.createElement=tag=>el(tag);doc.scrollingElement=body;
+  const profile=el(modern?'article':'main'),controls=el(modern?'section':'header');
+  body.append(profile);profile.append(controls);
+  if(own)controls.append(modern?el('div',{},'',el('span',{},'Edit profile')):el('a',{href:'/accounts/edit/'},'Edit profile'));
+  const handles=['alice','bob'];
+  const link=modern?el('div',{role:'button'},'',el('span',{},String(count)),el('span',{},kind)):el('a',{href:'/myaccount/'+kind+'/'},'',el('span',{title:String(count)},String(count)),el('span',{},kind));
+  controls.append(link);
+  link.onClick=()=>{
+    const dialog=el('section',{role:'dialog'},'',el('h2',{},kind));
+    for(const name of handles){
+      const row=el('div',{},'',el('a',{href:'/'+name+'/'},'',el('span',{},name)),el('button',{},'Following'));
+      dialog.append(row);
+      row.querySelector('button').onClick=()=>{
+        const confirm=el('div',{role:'dialog'},'Unfollow @'+name+'?',el('button',{},'Unfollow'));
+        body.append(confirm);
+        confirm.querySelector('button').onClick=()=>{row.querySelector('button').valueText='Follow';confirm.remove();};
+      };
+    }
+    body.append(dialog);
+  };
+  return doc;
+}
+async function withDom(options,fn){
+  const old={document:globalThis.document,location:globalThis.location,getComputedStyle:globalThis.getComputedStyle,setTimeout:globalThis.setTimeout,now:Date.now};
+  let clock=0;
+  globalThis.document=fixture(options);
+  globalThis.location=new URL('https://www.instagram.com/myaccount/');
+  globalThis.getComputedStyle=()=>({display:'block',visibility:'visible',overflowY:'visible'});
+  globalThis.setTimeout=(callback,ms)=>{clock+=ms;callback();return 0;};
+  Date.now=()=>clock;
+  try{return await fn();}
+  finally{Object.assign(globalThis,{document:old.document,location:old.location,getComputedStyle:old.getComputedStyle,setTimeout:old.setTimeout});Date.now=old.now;}
+}
+test('scanner handles old link-based Instagram profile controls',()=>withDom({},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
+  assert.equal(result.ok,true,result.message);assert.deepEqual(result.items.map(x=>x.username),['alice','bob']);
+}));
+test('scanner accepts a modern layout with no main/header or Edit profile link',()=>withDom({modern:true},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
+  assert.equal(result.ok,true,result.message);assert.equal(result.total,2);
+}));
+test('scanner differentiates an own-profile verification failure',()=>withDom({modern:true,own:false},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
+  assert.equal(result.ok,false);assert.match(result.message,/own profile/);
+}));
+test('manual counts cannot override a different exact displayed count',()=>withDom({modern:true},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'followers',expected:3});
+  assert.equal(result.ok,false);assert.match(result.message,/count changed/);
+}));
+test('individual unfollow still selects only an exact verified row on the modern layout',()=>withDom({modern:true,kind:'following'},async()=>{
+  const result=await instagramPage('unfollow',{owner:'myaccount',target:'bob'});
+  assert.equal(result.ok,true,result.message);
+  assert.equal(document.querySelectorAll('button').find(b=>b.parentElement.textContent.includes('alice')).textContent,'Following');
+}));
