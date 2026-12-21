@@ -176,8 +176,8 @@ export async function instagramPage(command, args = {}) {
       String(a.innerText||'').split(/\n/).some(l=>clean(l)===name) ||
       all(a,'span,div').some(e=>labels(e).some(l=>clean(l)===name));
   }
-  // A row may contain a display name or image-only hyperlink. The profile
-  // href identifies the username, but the relationship control matters too.
+  // An account's verified membership in the open relationship list matters.
+  // A stale action label is diagnostic only; it is not proof of membership.
   function actionState(label,name) {
     const v=norm(label);
     if(['following','unfollow'].includes(v)||v==='following @'+name||v==='unfollow @'+name||v==='unfollow '+name)return 'following';
@@ -194,14 +194,30 @@ export async function instagramPage(command, args = {}) {
       if(!unique.has(name))continue;
       const states=new Set(buttons(row).flatMap(b=>labels(b).map(l=>actionState(l,name))).filter(x=>x!=='unknown'));
       if(states.size){
-        // If Instagram renders contradictory text and ARIA labels, treat the
-        // relationship as unconfirmed instead of inventing a positive match.
+        // Relationship actions can be stale in this popup. Record the state
+        // for diagnostics, not as a veto on actual list members.
         const state=states.has('not-following')?'not-following':states.has('following')?'following':'remove';
         return {row,state};
       }
       if(links.length>=2&&all(row,'img').length)fallback={row,state:'unknown'};
     }
     return fallback;
+  }
+  const recommendationTitles=new Set(['suggested for you','suggested accounts','suggestions','people you may know','recommended for you','suggested']);
+  function recommendationRow(a,d){
+    // Only exclude explicit suggested-account sections, not genuine accounts
+    // with a stale blue Follow button in the Following popup.
+    const headings='h1,h2,h3,h4,[role="heading"]';
+    for(let e=a.parentElement,i=0;e&&e!==d&&i<7;e=e.parentElement,i++){
+      const title=all(e,headings).find(h=>recommendationTitles.has(text(h)));
+      if(title&&!all(e,headings).some(h=>['followers','following'].includes(text(h))))return true;
+    }
+    // Some layouts append suggestions directly below a labeled heading.
+    if(typeof a.compareDocumentPosition==='function'){
+      const prior=all(d,headings).filter(h=>(h.compareDocumentPosition(a)&4)!==0).at(-1);
+      if(prior&&recommendationTitles.has(text(prior)))return true;
+    }
+    return false;
   }
   function rows(d,known=null,kind='followers',scope=d,unverified=null,conflicts=null,reviewKnown=false) {
     const result = new Map();
@@ -210,16 +226,14 @@ export async function instagramPage(command, args = {}) {
     for(const a of anchors) {
       const name=getName(a.getAttribute('href'));
       if(!name || known?.has(name)&&!reviewKnown || result.has(name) || !visible(a) || !d.contains(a)) continue;
+      if(recommendationRow(a,d))continue;
       const evidence=relationshipRow(a,name,d);
-      if(kind==='following'&&evidence?.state==='not-following'){
-        // Blue Follow / Follow Back / Requested controls contradict the claim
-        // that the viewer follows this row. Never put them into a following
-        // snapshot, even when Instagram places them inside the Following popup.
-        conflicts?.add(name);known?.delete(name);result.delete(name);continue;
-      }
-      if(kind==='following'&&conflicts?.has(name)&&evidence?.state!=='following')continue;
-      if(evidence?.state==='following')conflicts?.delete(name);
       if(!usernameLabel(a,name)&&!evidence){unverified?.add(name);continue;}
+      // The user's screenshots confirm the row's blue Follow state may be
+      // wrong even though the actual profile shows Following. Keep the
+      // member, and never infer an unfollow from a popup button label.
+      if(kind==='following'&&evidence?.state==='not-following')conflicts?.add(name);
+      if(evidence?.state==='following')conflicts?.delete(name);
       unverified?.delete(name);
       let parent=evidence?.row||a, avatar='';
       for(let i=0;i<6 && parent && parent!==d;i++,parent=parent.parentElement) {
@@ -229,6 +243,33 @@ export async function instagramPage(command, args = {}) {
       result.set(name,{username:name,avatar});
     }
     return result;
+  }
+  // Some Instagram layouts render a clickable username as plain text without
+  // a profile anchor. Accept it only when the actual avatar alt identifies
+  // the same username and a relationship action corroborates the row.
+  function linklessRows(d,known,kind,scope,conflicts){
+    const found=new Map();
+    for(const control of buttons(scope)){
+      const action=labels(control).find(l=>['following','follow','follow back','requested','remove'].includes(l));
+      if(!action)continue;
+      for(let row=control.parentElement,i=0;row&&row!==d&&i<8;row=row.parentElement,i++){
+        if([...row.querySelectorAll('a[href]')].some(a=>getName(a.getAttribute('href'))))break;
+        const images=all(row,'img');
+        if(images.length>1)break;
+        if(images.length!==1)continue;
+        const img=images[0],alt=norm(img.getAttribute('alt'));
+        const match=alt.match(/^@?([a-z0-9._]{1,30})['’]s profile picture$/i)||alt.match(/^profile picture of @?([a-z0-9._]{1,30})$/i);
+        const name=match?.[1]?.toLowerCase();
+        if(!name||!valid(name)||reserved.has(name))continue;
+        if(known?.has(name)||found.has(name))break;
+        const agrees=all(row,'span,div,[role="link"]').some(e=>labels(e).some(l=>l===name||l==='@'+name));
+        if(!agrees||recommendationRow(row,d))continue;
+        if(kind==='following'&&['follow','follow back','requested'].includes(action))conflicts?.add(name);
+        found.set(name,{username:name,avatar:img.currentSrc||img.src||''});
+        break;
+      }
+    }
+    return found;
   }
   const scrollBox=d=>{
     const candidates=[d,...all(d,'div,ul,section,[role="list"]')].filter(e=>e.clientHeight>0&&e.scrollHeight>e.clientHeight+5&&/auto|scroll|hidden/.test(getComputedStyle(e).overflowY));
@@ -328,6 +369,7 @@ export async function instagramPage(command, args = {}) {
         const found=new Map(),unverified=new Set(),conflicts=new Set();
         const collect=(scope=d,reviewKnown=false)=>{
           for(const [name,row] of rows(d,found,kind,scope,unverified,conflicts,reviewKnown))if(name!==owner)found.set(name,row);
+          for(const [name,row] of linklessRows(d,found,kind,scope,conflicts))if(name!==owner)found.set(name,row);
         };
         function collectChanged(node){
           // Button text can change without its profile link changing. Recheck
@@ -365,7 +407,7 @@ export async function instagramPage(command, args = {}) {
             if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};
             assertPage();
             if(!isListOpen(d,owner,kind)) throw Error('The relationship list was closed or navigated away. Scan cancelled.');
-            collect(d,verifiedAgain&&sweep==='reverse'&&kind==='following');
+            collect();
             if(found.size>total) throw Error('The list exceeded the profile count. No snapshot saved.');
             if(found.size!==lastCount){lastCount=found.size;lastProgress=Date.now();}
             const waiting=Date.now()-lastProgress>=12000;
@@ -385,11 +427,11 @@ export async function instagramPage(command, args = {}) {
               status='Verifying list again to recover any skipped accounts…';phase='verifying';
             }else if(finalBottom){
               const missing=total-found.size;
-              status='Reached the visible end after verification. '+missing.toLocaleString()+' accounts are still missing. '+(conflicts.size?'Instagram returned '+conflicts.size.toLocaleString()+' conflicting Follow/Requested rows (excluded). ':'')+'Use a complete Instagram JSON export if unchanged.';phase='waiting';
+              status='Reached the visible end after verification. '+missing.toLocaleString()+' accounts are still missing. '+(conflicts.size?'Instagram displayed '+conflicts.size.toLocaleString()+' inconsistent button labels (included as list members). ':'')+'Use a complete official Instagram ZIP/JSON export if unchanged.';phase='waiting';
             }else if(waiting){
-              status='Waiting for Instagram to load more. '+(conflicts.size?conflicts.size.toLocaleString()+' Follow/Requested rows excluded; check your logged-in account or use the JSON export.':'You may scroll the list manually, or cancel.');phase='waiting';
+              status='Waiting for Instagram to load more. '+(conflicts.size?conflicts.size.toLocaleString()+' inconsistent button labels were included. Import the official ZIP if the list remains short.':'You may scroll the list manually, or cancel.');phase='waiting';
             }
-            if(conflicts.size&&phase!=='waiting')status+=' '+conflicts.size.toLocaleString()+' Follow/Requested rows excluded.';
+            if(conflicts.size&&phase!=='waiting')status+=' '+conflicts.size.toLocaleString()+' stale or inconsistent button labels detected; list members retained.';
             if(Date.now()-lastMessage>=800||found.size===total||lastMessage===0){
               panel.update(found.size,total,status,phase);lastMessage=Date.now();
             }
@@ -402,7 +444,7 @@ export async function instagramPage(command, args = {}) {
               collect(d,true);
               if(found.size!==total) {lastProgress=Date.now();continue;}
               if(total===0 && rows(d,null,kind).size) throw Error('Unexpected entries were found in the empty list.');
-              panel.update(found.size,total,'List verified.','complete');
+              panel.update(found.size,total,'List count matched.'+(conflicts.size?' '+conflicts.size.toLocaleString()+' inconsistent button labels ignored.':''),'complete');
               return {ok:true,items:[...found.values()],total};
             }
             let moved=false;
@@ -421,6 +463,64 @@ export async function instagramPage(command, args = {}) {
           }
         }finally{observer?.disconnect();}
       }catch(error){if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};throw error;}finally{panel.remove();activeScanPanel=null;}
+    }
+    if(command==='verifyOwner'){
+      await ownHeader(owner);
+      return {ok:true};
+    }
+    if(command==='unfollowProfile'){
+      const target=norm(args.target);
+      if(!valid(target)||reserved.has(target)||target===owner)throw Error('Invalid unfollow target.');
+      function targetPage(){
+        assertPage();
+        if(path()!=='/'+target)throw Error('The target profile does not match @'+target+'. No unfollow performed.');
+        const active=activeProfile();
+        if(active&&active!==owner)throw Error('Instagram is signed into a different account. No unfollow performed.');
+      }
+      const profileAction=()=>{
+        targetPage();
+        // Only an identifiable profile header, not a suggested-account card.
+        const roots=all(document,'main header,header,main,[role="main"],section,article');
+        for(const root of roots){
+          const identified=all(root,'h1,h2,h3,[role="heading"],span,div').some(e=>labels(e).some(l=>l===target||l==='@'+target));
+          if(!identified)continue;
+          const choices=buttons(root).filter(b=>!dialogs().some(d=>d.contains(b))&&
+             labels(b).some(l=>['following','follow','follow back','requested'].includes(l)));
+          if(choices.length===1){
+            const control=choices[0];
+            const state=labels(control).find(l=>['following','follow','follow back','requested'].includes(l));
+            return {control,state};
+          }
+        }
+        return null;
+      };
+      const initial=await wait(profileAction,20000,'Could not safely identify the actual profile action for @'+target+'.');
+      if(initial.state!=='following'){
+        return {ok:false,manual:true,message:'The actual profile does not show Following. No unfollow was performed. Refresh your relationship snapshot.'};
+      }
+      targetPage();
+      const before=new Set(dialogs());
+      initial.control.click();
+      const end=Date.now()+15000;
+      let confirmClicked=false;
+      while(Date.now()<end){
+        targetPage();
+        if(['follow','follow back'].includes(profileAction()?.state))return {ok:true};
+        const surface=dialogs().find(d=>!before.has(d))||all(document,'[role="menu"]').at(-1);
+        if(surface&&!confirmClicked){
+          const options=exact(surface,'unfollow').concat(all(surface,'[role="menuitem"],a').filter(e=>labels(e).includes('unfollow')));
+          const unique=[...new Set(options)];
+          if(unique.length===1){
+            // The user explicitly chose the account and we just verified its
+            // profile Following state. Only use an unambiguous Unfollow action.
+            const mentioned=all(surface,'a[href]').map(a=>getName(a.getAttribute('href'))).filter(Boolean);
+            if(mentioned.some(name=>name!==target))return {ok:false,manual:true,message:'The unfollow dialog mentions another account. Review it manually.'};
+            unique[0].click();confirmClicked=true;
+          }
+        }
+        await sleep(450);
+      }
+      return {ok:false,manual:true,message:'Instagram did not verify a changed button on the actual profile. Review the open tab, then rescan.'};
     }
     if(command==='unfollow') {
       const target=norm(args.target);

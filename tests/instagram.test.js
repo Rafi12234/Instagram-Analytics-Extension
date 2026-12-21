@@ -34,12 +34,22 @@ class Element {
   click(){this.onClick?.();}
 }
 const el=(tag,attrs,text,...children)=>{let e=new Element(tag,attrs,text);e.append(...children);return e;};
-function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,displayNames=false,virtualCount=0,reverseRecovery=false,staticMismatch=false,blueRow=false,extraSuggestion=false,activeUsername=null}={}){
+function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,displayNames=false,virtualCount=0,reverseRecovery=false,staticMismatch=false,blueRow=false,extraSuggestion=false,activeUsername=null,blueFrom=null,targetProfile=false,linkless=false}={}){
   const body=el('body'),doc=el('document',{},'',body);
   doc.body=body;doc.createElement=tag=>el(tag);doc.scrollingElement=body;
   const profile=el(modern?'article':'main'),controls=el(modern?'section':'header');
   body.append(profile);profile.append(controls);
   if(activeUsername)body.append(el('nav',{},'',el('a',{href:'/'+activeUsername+'/'},'Profile')));
+  if(targetProfile){
+    const action=el('button',{},'Following');
+    controls.append(el('h2',{},'bob'),action);
+    action.onClick=()=>{
+      const confirmation=el('section',{role:'dialog'},'Unfollow @bob?',el('button',{},'Unfollow'));
+      body.append(confirmation);
+      confirmation.querySelector('button').onClick=()=>{action.textContent='Follow';confirmation.remove();};
+    };
+    return doc;
+  }
   if(own)controls.append(modern?el('div',{},'',el('span',{},'Edit profile')):el('a',{href:'/accounts/edit/'},'Edit profile'));
   const handles=['alice','bob'];
   if(extraSuggestion)handles.push('suggested_account');
@@ -57,7 +67,7 @@ function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,d
         dialog.children=dialog.children.slice(0,1);
         for(let i=start;i<Math.min(virtualCount,start+5);i++){
           const n='acct_'+String(i).padStart(4,'0');
-          dialog.append(el('div',{},'',el('a',{href:'/'+n+'/'},n),el('button',{},'Following')));
+          dialog.append(el('div',{},'',el('a',{href:'/'+n+'/'},n),el('button',{},blueFrom!==null&&i>=blueFrom?'Follow':'Following')));
         }
       };
       Object.defineProperty(dialog,'scrollTop',{get:()=>position,set:value=>{position=value;render();}});
@@ -72,8 +82,8 @@ function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,d
       }});
     }
     for(const name of handles){
-      const row=el('div',{},'',el('a',{href:(displayNames?'https://instagram.com/_u/':'/')+name+'/'},'',el('span',{},displayNames?'Different display name':name)),el('button',{},(blueRow&&name==='bob'||name==='suggested_account')?'Follow':'Following'));
-      if(delayed&&name==='bob')doc.addDelayedRow=()=>{if(!dialog.contains(row))dialog.append(row);};else dialog.append(row);
+      const row=el('div',{},'',...(linkless&&name==='bob'?[el('img',{alt:name+"'s profile picture"}),el('span',{},name)]:[el('a',{href:(displayNames?'https://instagram.com/_u/':'/')+name+'/'},'',el('span',{},displayNames?'Different display name':name))]),el('button',{},(blueRow&&name==='bob'||name==='suggested_account')?'Follow':'Following'));
+      if(delayed&&name==='bob')doc.addDelayedRow=()=>{if(!dialog.contains(row))dialog.append(row);};else if(name==='suggested_account')dialog.append(el('section',{},'',el('h3',{},'Suggested for you'),row));else dialog.append(row);
       row.querySelector('button').onClick=()=>{
         const confirm=el('div',{role:'dialog'},'Unfollow @'+name+'?',el('button',{},'Unfollow'));
         body.append(confirm);
@@ -88,7 +98,7 @@ async function withDom(options,fn){
   const old={document:globalThis.document,location:globalThis.location,getComputedStyle:globalThis.getComputedStyle,setTimeout:globalThis.setTimeout,chrome:globalThis.chrome,now:Date.now};
   let clock=0;
   globalThis.document=fixture(options);
-  globalThis.location=new URL('https://www.instagram.com/myaccount/');
+  globalThis.location=new URL('https://www.instagram.com/'+(options.targetProfile?'bob':'myaccount')+'/');
   globalThis.getComputedStyle=e=>({display:'block',visibility:'visible',overflowY:e.overflow||'visible'});
   globalThis.document.progressMessages=[];
   globalThis.chrome={runtime:{sendMessage:message=>{document.progressMessages.push(message);return Promise.resolve();}}};
@@ -160,10 +170,11 @@ test('a genuinely short visible list is reported as incomplete, never a valid sn
   assert.ok(document.progressMessages.some(m=>m.status.includes('still missing')&&m.loaded===2&&m.total===3));
 }));
 
-test('blue Follow rows in a Following popup never satisfy a missing relationship',()=>withDom({modern:true,kind:'following',blueRow:true,cancelAfter:2500},async()=>{
+test('a blue Follow label inside the true Following list is retained as a member',()=>withDom({modern:true,kind:'following',blueRow:true},async()=>{
   const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
-  assert.equal(result.ok,false);assert.equal(result.items,undefined);
-  assert.ok(document.progressMessages.some(m=>m.loaded===1&&m.total===2&&m.status.includes('Follow/Requested rows excluded')));
+  assert.equal(result.ok,true,result.message);
+  assert.deepEqual(result.items.map(x=>x.username),['alice','bob']);
+  assert.ok(document.progressMessages.some(m=>m.status.includes('inconsistent button labels')));
 }));
 test('suggested Follow account does not contaminate a complete Following snapshot',()=>withDom({modern:true,kind:'following',extraSuggestion:true},async()=>{
   const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
@@ -178,4 +189,20 @@ test('blue Follow is valid on the Followers list (relationship is incoming)',()=
 test('an explicitly different logged-in profile stops the scan',()=>withDom({modern:true,activeUsername:'otheraccount'},async()=>{
   const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
   assert.equal(result.ok,false);assert.match(result.message,/signed into @otheraccount/);
+}));
+
+test('2,353 following list members are captured even when the last 453 show stale blue buttons',()=>withDom({modern:true,kind:'following',virtualCount:2353,blueFrom:1900},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,true,result.message);assert.equal(result.items.length,2353);
+  assert.ok(document.progressMessages.some(m=>m.status.includes('453 inconsistent button labels')));
+}));
+test('unfollow acts on the actual verified target profile rather than the stale popup controls',()=>withDom({targetProfile:true,activeUsername:'myaccount'},async()=>{
+  const result=await instagramPage('unfollowProfile',{owner:'myaccount',target:'bob'});
+  assert.equal(result.ok,true,result.message);
+}));
+
+test('linkless relationship rows are captured when avatar alt and visible username agree',()=>withDom({modern:true,kind:'following',linkless:true,blueRow:true},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,true,result.message);
+  assert.deepEqual(result.items.map(x=>x.username),['alice','bob']);
 }));

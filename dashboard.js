@@ -1,5 +1,6 @@
 import {STORAGE_KEY,emptyState,username,commitSnapshot,categories,parseExportFiles,recordUnfollow} from './core.js';
 import {instagramPage} from './instagram.js';
+import {readExportInputs} from './zip.js';
 const $=id=>document.getElementById(id);
 const HOST='https://www.instagram.com/*';
 let state=emptyState(), view='nonFollowers', page=0, task=null;
@@ -181,7 +182,7 @@ async function runScan(){
     showStatus('Scan complete. '+followers.total+' followers and '+following.total+' following verified.','success');
   }catch(error){
     if(current.cancelled)$('scan-progress').hidden=true;
-    else if(!$('scan-progress').hidden)$('progress-message').textContent='Scan stopped. No partial snapshot was saved.';
+    else if(!$('scan-progress').hidden)$('progress-message').textContent='Scan stopped. No partial snapshot was saved. You can import the official relationship ZIP below.';
     showStatus(current.cancelled?'Scan cancelled. Previous snapshot preserved.':error.message+(current.tab!=null?' Your Instagram tab is left open for inspection.':''),'error');
   }
   finally{await finish(current,!current.cancelled&&$('status').classList.contains('error'));}
@@ -195,7 +196,11 @@ async function runUnfollow(target){
     if(!await allowInstagram()) throw Error('Instagram site access is required for unfollow.');
     showStatus('Opening Instagram to unfollow @'+target+'…');
     await openTab(current,profile(state.owner));
-    const result=await execute(current,state.owner,'unfollow',{target});
+    const verified=await execute(current,state.owner,'verifyOwner',{});
+    if(!verified.ok)throw Error(verified.message);
+    await chrome.tabs.update(current.tab,{url:profile(target)});
+    await delay(900);
+    const result=await execute(current,state.owner,'unfollowProfile',{target});
     if(result.ok){
       await save(recordUnfollow(state,target,new Date().toISOString()));
       showStatus('Instagram confirmed you unfollowed @'+target+'.','success');
@@ -213,11 +218,11 @@ async function importSnapshot(){
     owner=getOwner();
     time=new Date($('exportAt').value);
     if(!Number.isFinite(time.getTime())||time.getTime()>Date.now()) throw Error('Enter the snapshot export date and time (not in the future).');
-    if(!confirm('Use these complete JSON files from @'+owner+' from '+date(time)+'? Only import all files from one all-time export.'))return;
+    if(!confirm('Use this complete Instagram export from @'+owner+' from '+date(time)+'? Only import all files from one all-time export.'))return;
   }catch(error){showStatus(error.message,'error');return;}
   const current={type:'import',cancelled:false};task=current;render();$('scan-progress').hidden=true;
   try{
-    const files=await Promise.all([...$('importFiles').files].map(async f=>({name:f.name,data:JSON.parse(await f.text())})));
+    const files=await readExportInputs($('importFiles').files);
     const lists=parseExportFiles(files);
     await save(commitSnapshot(state,{...lists,owner,at:time.toISOString(),source:'export'}));
     showStatus('Imported '+lists.followers.length+' followers and '+lists.following.length+' following.','success');
