@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Followback — Private Instagram Analytics</title>
+<link rel="stylesheet" href="dashboard.css">
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar">
+  <div class="brand"><span class="logo" aria-hidden="true">↔</span><div>Followback<small>Instagram analytics</small></div></div>
+  <div class="nav-label">RELATIONSHIPS</div>
+  <nav aria-label="Relationship views">
+    <button data-view="nonFollowers" class="nav active"><span>↗</span> Not following back <b id="nav-nonFollowers">—</b></button>
+    <button data-view="lost" class="nav"><span>↙</span> Lost follow-backs <b id="nav-lost">—</b></button>
+    <button data-view="mutual" class="nav"><span>↔</span> Mutual follows <b id="nav-mutual">—</b></button>
+    <button data-view="fans" class="nav"><span>♡</span> Followers you don't follow <b id="nav-fans">—</b></button>
+    <button data-view="followers" class="nav"><span>◉</span> All followers <b id="nav-followers">—</b></button>
+    <button data-view="following" class="nav"><span>◎</span> All following <b id="nav-following">—</b></button>
+  </nav>
+  <div class="nav-label secondary">ACTIVITY</div>
+  <button data-view="history" class="nav"><span>◷</span> History <b id="nav-history">—</b></button>
+  <div class="sidebar-bottom"><span class="dot"></span><div><strong>On-device storage</strong><small>No third-party servers</small></div></div>
+</aside>
+<main>
+  <header class="top"><div><div class="eyebrow">PERSONAL DASHBOARD</div><h1>Your connections</h1><p id="subtitle">Connect your Instagram account to begin.</p></div><button id="scan" class="primary">↻ &nbsp; Scan Instagram</button></header>
+  <section class="setup" aria-labelledby="accountTitle">
+    <div class="account-line"><div class="account-title"><h2 id="accountTitle">Your Instagram account</h2><small>Log in on Instagram first. Only your own account is supported.</small></div>
+      <label class="handle"><span>@</span><input id="owner" autocomplete="off" maxlength="31" placeholder="your_username" aria-label="Your Instagram username"></label>
+      <button id="openInstagram" class="secondary-btn">Open Instagram ↗</button>
+    </div>
+    <details id="options"><summary>Import exported data or use exact counts</summary>
+      <div class="options-grid">
+        <div><h3>JSON export</h3><p>Select all follower JSON files and following.json from one full, all-time Instagram export.</p><input type="file" id="importFiles" accept=".json,application/json" multiple><label for="exportAt">Export snapshot date and time (local)</label><input type="datetime-local" id="exportAt"><button id="import" class="secondary-btn">Import snapshot</button></div>
+        <div><h3>Optional exact counts</h3><p>Only fill these in if Instagram rounds a count (e.g. 1.2K). These must match the exact current numbers.</p><div class="counts"><label>Followers<input id="expectedFollowers" type="number" min="0" step="1" placeholder="Auto"></label><label>Following<input id="expectedFollowing" type="number" min="0" step="1" placeholder="Auto"></label></div></div>
+      </div>
+    </details>
+  </section>
+  <div id="status" class="status" role="status" hidden><span id="statusText"></span><button id="cancel" class="secondary-btn" hidden>Cancel scan</button></div>
+  <div class="metrics" aria-label="Relationship counts">
+    <button class="metric" data-view="followers"><span>Followers</span><strong id="metric-followers">—</strong><small>Current snapshot</small></button>
+    <button class="metric" data-view="following"><span>Following</span><strong id="metric-following">—</strong><small>Current snapshot</small></button>
+    <button class="metric attention" data-view="nonFollowers"><span>Not following back</span><strong id="metric-nonFollowers">—</strong><small>Accounts you follow</small></button>
+    <button class="metric" data-view="lost"><span>Lost follow-backs</span><strong id="metric-lost">—</strong><small>Since your first snapshot</small></button>
+  </div>
+  <section class="list-card">
+    <header class="list-header"><div><h2 id="view-title">Not following back</h2><p id="view-description">People you follow who do not currently follow you.</p></div><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="Search usernames" placeholder="Search usernames"></label></header>
+    <div class="list-summary"><span id="result-count">No snapshot yet</span><span id="last-scan">No scan yet</span></div>
+    <div id="list" aria-live="polite"></div>
+    <footer id="pagination" hidden><button id="prev" class="secondary-btn">Previous</button><span id="page-number"></span><button id="next" class="secondary-btn">Next</button></footer>
+  </section>
+  <footer class="tools"><button id="backup" class="text-btn">Export local backup</button><button id="reset" class="text-btn danger">Reset local data</button><span>Snapshot detection times are not exact unfollow times.</span></footer>
+</main></div>
+<script type="module" src="dashboard.js"></script>
+</body>
+</html>

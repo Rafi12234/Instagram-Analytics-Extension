@@ -1,0 +1,220 @@
+import {STORAGE_KEY,emptyState,username,commitSnapshot,categories,parseExportFiles,recordUnfollow} from './core.js';
+import {instagramPage} from './instagram.js';
+const $=id=>document.getElementById(id);
+const HOST='https://www.instagram.com/*';
+let state=emptyState(), view='nonFollowers', page=0, task=null;
+const pageSize=50;
+const viewInfo={
+  nonFollowers:['Not following back','People you follow who do not currently follow you.'],
+  lost:['Lost follow-backs','Previously mutual connections that stopped following you and you still follow.'],
+  mutual:['Mutual follows','Accounts where both people follow each other.'],
+  fans:["Followers you don't follow",'People who follow you but you do not follow back.'],
+  followers:['All followers','Everyone in your latest follower snapshot.'],
+  following:['All following','Everyone you follow in the latest snapshot, including verified individual changes.'],
+  history:['Activity history','Changes detected between complete snapshots and confirmed unfollows.']
+};
+const events={lost:'Stopped following you',gained:'Started following you',following_removed:'No longer in your following list',following_added:'Added to your following list',unfollow_confirmed:'You unfollowed this account'};
+const date=t=>new Date(t).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+const profile=n=>'https://www.instagram.com/'+encodeURIComponent(n)+'/';
+function showStatus(message,type='info',cancel=false) {
+  $('status').hidden=!message;
+  $('status').className='status '+type;
+  $('statusText').textContent=message;
+  $('cancel').hidden=!cancel;
+}
+function updateControls(){
+  const busy=!!task;
+  for(const id of ['scan','owner','importFiles','exportAt','import','expectedFollowers','expectedFollowing','reset','backup']) $(id).disabled=busy;
+  if(state.owner) {$('owner').value=state.owner;$('owner').disabled=true;}
+  $('backup').disabled=busy||!state.snapshot;
+}
+function render(){
+  const all=categories(state);
+  for(const key of Object.keys(all)) {
+    const count=state.snapshot?all[key].length.toLocaleString():'—';
+    if($('nav-'+key)) $('nav-'+key).textContent=count;
+    if($('metric-'+key)) $('metric-'+key).textContent=count;
+  }
+  $('subtitle').textContent=state.owner?'Tracking @'+state.owner+' · '+state.scans.length+' completed snapshot'+(state.scans.length===1?'':'s'):'Connect your Instagram account to begin.';
+  $('last-scan').textContent=state.snapshot?'Snapshot: '+date(state.snapshot.at):'No scan yet';
+  $('view-title').textContent=viewInfo[view][0];$('view-description').textContent=viewInfo[view][1];
+  document.querySelectorAll('.nav').forEach(el=>{el.classList.toggle('active',el.dataset.view===view); if(el.dataset.view===view)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
+  const query=$('search').value.trim().toLowerCase().replace(/^@/,'');
+  const records=all[view].filter(x=>x.username.includes(query));
+  const pages=Math.max(1,Math.ceil(records.length/pageSize));
+  page=Math.min(page,pages-1);
+  $('result-count').textContent=state.snapshot?records.length.toLocaleString()+' matching '+(view==='history'?'events':'accounts'):'No snapshot yet';
+  $('list').replaceChildren();
+  if(!records.length){
+    const box=document.createElement('div');box.className='empty';
+    const title=document.createElement('strong');const desc=document.createElement('p');
+    title.textContent=!state.snapshot?'Start with your first snapshot':query?'No matching accounts':view==='lost'?'No lost follow-backs detected':view==='history'?'No changes recorded yet':'No accounts in this list';
+    desc.textContent=!state.snapshot?'Enter your Instagram username and scan. Your first complete scan sets the baseline.':query?'Try a different username.':view==='lost'||view==='history'?'Scan again after some time to detect changes. Your first scan cannot reveal past unfollows.':'This category is empty in your latest snapshot.';
+    box.append(title,desc);$('list').append(box);
+  }
+  for(const item of records.slice(page*pageSize,(page+1)*pageSize)){
+    const row=document.createElement('div');row.className='person';
+    const avatar=document.createElement('div');avatar.className='avatar';avatar.textContent=item.username.slice(0,2).toUpperCase();
+    if(item.avatar){const img=document.createElement('img');img.alt='';img.referrerPolicy='no-referrer';img.loading='lazy';img.addEventListener('error',()=>img.remove());img.src=item.avatar;avatar.replaceChildren(img);img.addEventListener('error',()=>{avatar.textContent=item.username.slice(0,2).toUpperCase();},{once:true});}
+    const info=document.createElement('div');info.className='person-info';
+    const a=document.createElement('a');a.href=profile(item.username);a.target='_blank';a.rel='noopener noreferrer';a.textContent='@'+item.username; info.append(a);
+    const meta=document.createElement('small');
+    if(view==='history') meta.textContent=(events[item.type]||item.type)+(item.wasMutual?' · previously mutual':'')+' · '+date(item.at);
+    else if(item.detectedAt) meta.textContent='Detected '+date(item.detectedAt);
+    else if(item.followedAt) meta.textContent='Export relationship date: '+date(item.followedAt*1000);
+    else meta.textContent=view==='nonFollowers'?'Does not follow you back':'In latest snapshot';
+    info.append(meta);row.append(avatar,info);
+    const link=document.createElement('a');link.href=profile(item.username);link.target='_blank';link.rel='noopener noreferrer';link.className='profile-link';link.textContent='View profile ↗';row.append(link);
+    if(['nonFollowers','lost'].includes(view)){
+      const btn=document.createElement('button');btn.className='unfollow';btn.textContent='Unfollow';btn.disabled=!!task;btn.setAttribute('aria-label','Unfollow @'+item.username);btn.addEventListener('click',()=>runUnfollow(item.username));row.append(btn);
+    }
+    $('list').append(row);
+  }
+  $('pagination').hidden=pages<=1;
+  $('prev').disabled=page===0;$('next').disabled=page>=pages-1;$('page-number').textContent='Page '+(page+1)+' of '+pages;
+  updateControls();
+}
+async function readState(){
+  const data=await chrome.storage.local.get(STORAGE_KEY);
+  const saved=data[STORAGE_KEY];
+  if(saved?.version===1&&Array.isArray(saved.history)&&Array.isArray(saved.scans)&&Array.isArray(saved.actions)) state=saved;
+  render();
+}
+async function save(next){
+  await chrome.storage.local.set({[STORAGE_KEY]:next});
+  state=next;
+  render();
+}
+function getOwner(){
+  const name=username($('owner').value);
+  if(!name) throw Error('Enter your own valid Instagram username.');
+  if(state.owner&&state.owner!==name) throw Error('This dashboard belongs to @'+state.owner+'.');
+  return name;
+}
+function expected(id){
+  const val=$(id).value;
+  if(val==='') return null;
+  const n=Number(val);
+  if(!Number.isSafeInteger(n)||n<0)throw Error('Exact counts must be non-negative whole numbers.');
+  return n;
+}
+async function allowInstagram(){
+  // Called directly from user click, before any non-user-gesture asynchronous work.
+  return chrome.permissions.request({origins:[HOST]});
+}
+const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function checkTask(current){if(current.cancelled||task!==current) throw Error('Operation cancelled. No incomplete data saved.');}
+async function openTab(current,url){
+  const tab=await chrome.tabs.create({url,active:true});
+  current.tab=tab.id;
+  checkTask(current);
+  return tab.id;
+}
+async function execute(current,owner,command,args){
+  checkTask(current);
+  let ready=false;
+  for(let i=0;i<80;i++){
+    checkTask(current);
+    const t=await chrome.tabs.get(current.tab);
+    if(t.status==='complete'&&t.url?.startsWith('https://www.instagram.com/')){ready=true;break;}
+    await delay(250);
+  }
+  if(!ready) throw Error('Instagram did not finish loading. Check your connection and try again.');
+  const [result]=await chrome.scripting.executeScript({target:{tabId:current.tab},func:instagramPage,args:[command,{owner,...args}]});
+  checkTask(current);
+  if(!result?.result) throw Error('Instagram did not return a result.');
+  return result.result;
+}
+async function closeTab(current) {
+  if(current.tab!=null) {try{await chrome.tabs.remove(current.tab)}catch{} current.tab=null;}
+}
+async function finish(current,keep=false) {
+  if(!keep) await closeTab(current);
+  if(task===current) task=null;
+  render();
+}
+async function runScan(){
+  if(task)return;
+  let owner,counts;
+  try {owner=getOwner();counts={followers:expected('expectedFollowers'),following:expected('expectedFollowing')};}
+  catch(error){showStatus(error.message,'error');return;}
+  const current={type:'scan',cancelled:false,tab:null};task=current; render();
+  try{
+    if(!await allowInstagram())throw Error('Instagram site access is required to scan. You can still import a JSON export.');
+    checkTask(current);
+    showStatus('Scanning followers — keep the Instagram tab open until the scan completes.','info',true);
+    await openTab(current,profile(owner));
+    const followers=await execute(current,owner,'scan',{kind:'followers',expected:counts.followers});
+    if(!followers.ok)throw Error(followers.message);
+    showStatus('Collected '+followers.total+' followers. Scanning following list…','info',true);
+    await chrome.tabs.update(current.tab,{url:profile(owner)});
+    // Wait for the old page (and its dialog) to unload.
+    await delay(900);
+    const following=await execute(current,owner,'scan',{kind:'following',expected:counts.following});
+    if(!following.ok)throw Error(following.message);
+    checkTask(current);
+    const next=commitSnapshot(state,{owner,at:new Date().toISOString(),source:'scan',followers:followers.items,following:following.items});
+    await save(next);
+    showStatus('Scan complete. '+followers.total+' followers and '+following.total+' following verified.','success');
+  }catch(error){showStatus(current.cancelled?'Scan cancelled. Previous snapshot preserved.':error.message,'error');}
+  finally{await finish(current);}
+}
+async function runUnfollow(target){
+  if(task||!categories(state).nonFollowers.some(x=>x.username===target))return;
+  // One explicit individual click; no queues, bulk actions or automatic retries.
+  const current={type:'unfollow',cancelled:false,tab:null};task=current;render();
+  let keep=false;
+  try{
+    if(!await allowInstagram()) throw Error('Instagram site access is required for unfollow.');
+    showStatus('Opening Instagram to unfollow @'+target+'…');
+    await openTab(current,profile(state.owner));
+    const result=await execute(current,state.owner,'unfollow',{target});
+    if(result.ok){
+      await save(recordUnfollow(state,target,new Date().toISOString()));
+      showStatus('Instagram confirmed you unfollowed @'+target+'.','success');
+    }else{
+      keep=!!result.manual;
+      showStatus(result.message,'error');
+    }
+  }catch(error){showStatus(error.message,'error');}
+  finally{await finish(current,keep);}
+}
+async function importSnapshot(){
+  if(task)return;
+  let owner,time;
+  try{
+    owner=getOwner();
+    time=new Date($('exportAt').value);
+    if(!Number.isFinite(time.getTime())||time.getTime()>Date.now()) throw Error('Enter the snapshot export date and time (not in the future).');
+    if(!confirm('Use these complete JSON files from @'+owner+' from '+date(time)+'? Only import all files from one all-time export.'))return;
+  }catch(error){showStatus(error.message,'error');return;}
+  const current={type:'import',cancelled:false};task=current;render();
+  try{
+    const files=await Promise.all([...$('importFiles').files].map(async f=>({name:f.name,data:JSON.parse(await f.text())})));
+    const lists=parseExportFiles(files);
+    await save(commitSnapshot(state,{...lists,owner,at:time.toISOString(),source:'export'}));
+    showStatus('Imported '+lists.followers.length+' followers and '+lists.following.length+' following.','success');
+  }catch(error){showStatus(error.message,'error');}finally{await finish(current);}
+}
+$('scan').addEventListener('click',runScan);
+$('import').addEventListener('click',importSnapshot);
+$('openInstagram').addEventListener('click',()=>chrome.tabs.create({url:username($('owner').value)?profile(username($('owner').value)):'https://www.instagram.com/'}));
+$('cancel').addEventListener('click',async()=>{if(task?.type==='scan'){task.cancelled=true;await closeTab(task);showStatus('Cancelling scan…');}});
+$('search').addEventListener('input',()=>{page=0;render();});
+document.querySelectorAll('[data-view]').forEach(btn=>btn.addEventListener('click',()=>{view=btn.dataset.view;page=0;$('search').value='';render();}));
+$('prev').addEventListener('click',()=>{page--;render();});
+$('next').addEventListener('click',()=>{page++;render();});
+$('backup').addEventListener('click',()=>{
+  if(!state.snapshot)return;
+  const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download='followback-local-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+});
+$('reset').addEventListener('click',async()=>{
+  if(task||!confirm('Permanently clear your account, snapshots and history from this browser?'))return;
+  await chrome.storage.local.remove(STORAGE_KEY);state=emptyState();$('owner').value='';$('expectedFollowers').value='';$('expectedFollowing').value='';render();showStatus('Local data cleared.','success');
+});
+// Update any other dashboard instance when storage changes, and do not allow
+// a dashboard to cache stale state from another instance.
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes[STORAGE_KEY]&&!task){state=changes[STORAGE_KEY].newValue||emptyState();if(!state.owner)$('owner').value='';render();}});
+$('exportAt').value=new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,16);
+readState().catch(e=>showStatus('Could not load local data: '+e.message,'error'));
