@@ -7,10 +7,13 @@ import {instagramPage} from '../instagram.js';
 class Element {
   constructor(tag,attrs={},value=''){this.tag=tag;this.attrs={...attrs};this.valueText=value;this.children=[];this.parentElement=null;this.style={};this.clientHeight=100;this.scrollHeight=100;this.isConnected=true;}
   get textContent(){return [this.valueText,...this.children.map(e=>e.textContent)].filter(Boolean).join(' ');}
+  set textContent(value){this.valueText=String(value);this.children=[];}
   get innerText(){return this.textContent;}
   get title(){return this.getAttribute('title')||'';}
   getAttribute(key){return this.attrs[key]??null;}
   setAttribute(k,v){this.attrs[k]=v;}
+  removeAttribute(k){delete this.attrs[k];}
+  addEventListener(event,handler){if(event==='click')this.onClick=handler;}
   append(...els){for(const el of els){el.parentElement=this;el.isConnected=true;this.children.push(el);}}
   remove(){if(this.parentElement)this.parentElement.children=this.parentElement.children.filter(e=>e!==this);this.isConnected=false;}
   getClientRects(){return this.isConnected?[{}]:[];}
@@ -31,7 +34,7 @@ class Element {
   click(){this.onClick?.();}
 }
 const el=(tag,attrs,text,...children)=>{let e=new Element(tag,attrs,text);e.append(...children);return e;};
-function fixture({modern=false,own=true,count=2,kind='followers'}={}){
+function fixture({modern=false,own=true,count=2,kind='followers',delayed=false}={}){
   const body=el('body'),doc=el('document',{},'',body);
   doc.body=body;doc.createElement=tag=>el(tag);doc.scrollingElement=body;
   const profile=el(modern?'article':'main'),controls=el(modern?'section':'header');
@@ -44,7 +47,7 @@ function fixture({modern=false,own=true,count=2,kind='followers'}={}){
     const dialog=el('section',{role:'dialog'},'',el('h2',{},kind));
     for(const name of handles){
       const row=el('div',{},'',el('a',{href:'/'+name+'/'},'',el('span',{},name)),el('button',{},'Following'));
-      dialog.append(row);
+      if(delayed&&name==='bob')doc.addDelayedRow=()=>{if(!dialog.contains(row))dialog.append(row);};else dialog.append(row);
       row.querySelector('button').onClick=()=>{
         const confirm=el('div',{role:'dialog'},'Unfollow @'+name+'?',el('button',{},'Unfollow'));
         body.append(confirm);
@@ -56,15 +59,17 @@ function fixture({modern=false,own=true,count=2,kind='followers'}={}){
   return doc;
 }
 async function withDom(options,fn){
-  const old={document:globalThis.document,location:globalThis.location,getComputedStyle:globalThis.getComputedStyle,setTimeout:globalThis.setTimeout,now:Date.now};
+  const old={document:globalThis.document,location:globalThis.location,getComputedStyle:globalThis.getComputedStyle,setTimeout:globalThis.setTimeout,chrome:globalThis.chrome,now:Date.now};
   let clock=0;
   globalThis.document=fixture(options);
   globalThis.location=new URL('https://www.instagram.com/myaccount/');
   globalThis.getComputedStyle=()=>({display:'block',visibility:'visible',overflowY:'visible'});
-  globalThis.setTimeout=(callback,ms)=>{clock+=ms;callback();return 0;};
+  globalThis.document.progressMessages=[];
+  globalThis.chrome={runtime:{sendMessage:message=>{document.progressMessages.push(message);return Promise.resolve();}}};
+  globalThis.setTimeout=(callback,ms)=>{clock+=ms;if(options.delayed&&clock>=300000)document.addDelayedRow?.();if(options.cancelAfter&&clock>=options.cancelAfter)document.querySelectorAll('button').find(b=>b.textContent==='Cancel scan')?.click();if(options.restrictAfter&&clock>=options.restrictAfter&&!document.restricted){document.restricted=true;document.body.append(el('div',{role:'alert'},'Try again later'));}callback();return 0;};
   Date.now=()=>clock;
   try{return await fn();}
-  finally{Object.assign(globalThis,{document:old.document,location:old.location,getComputedStyle:old.getComputedStyle,setTimeout:old.setTimeout});Date.now=old.now;}
+  finally{Object.assign(globalThis,{document:old.document,location:old.location,getComputedStyle:old.getComputedStyle,setTimeout:old.setTimeout,chrome:old.chrome});Date.now=old.now;}
 }
 test('scanner handles old link-based Instagram profile controls',()=>withDom({},async()=>{
   const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
@@ -86,4 +91,24 @@ test('individual unfollow still selects only an exact verified row on the modern
   const result=await instagramPage('unfollow',{owner:'myaccount',target:'bob'});
   assert.equal(result.ok,true,result.message);
   assert.equal(document.querySelectorAll('button').find(b=>b.parentElement.textContent.includes('alice')).textContent,'Following');
+}));
+
+test('a scan can wait longer than five minutes without saving incomplete data or timing out',()=>withDom({modern:true,delayed:true},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'followers',scanId:'test-long'});
+  assert.equal(result.ok,true,result.message);
+  assert.equal(result.total,2);
+  assert.ok(Date.now()>=300000);
+  const messages=document.progressMessages;
+  assert.ok(messages.some(m=>m.phase==='waiting'&&m.loaded===1&&m.total===2));
+  assert.ok(messages.some(m=>m.phase==='complete'&&m.loaded===2&&m.total===2&&m.scanId==='test-long'));
+  assert.equal(document.querySelectorAll('[role="region"]').length,0);
+}));
+test('in-page cancel ends the scan and returns no partial account list',()=>withDom({modern:true,delayed:true,cancelAfter:2500},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
+  assert.equal(result.ok,false);assert.equal(result.cancelled,true);assert.equal(result.items,undefined);
+  assert.equal(document.querySelectorAll('[role="region"]').length,0);
+}));
+test('Instagram restriction still stops scanning instead of bypassing the warning',()=>withDom({modern:true,delayed:true,restrictAfter:2500},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
+  assert.equal(result.ok,false);assert.match(result.message,/restricted/);assert.equal(result.items,undefined);
 }));

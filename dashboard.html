@@ -37,6 +37,11 @@
     </details>
   </section>
   <div id="status" class="status" role="status" hidden><span id="statusText"></span><button id="cancel" class="secondary-btn" hidden>Cancel scan</button></div>
+  <section id="scan-progress" class="scan-progress" aria-label="Live scan progress" hidden>
+    <div class="progress-head"><div><strong id="progress-stage">Opening Instagram…</strong><div id="progress-message" class="progress-message">Waiting for the list to open.</div></div><div id="progress-number" class="progress-number">0 / —</div></div>
+    <progress id="progress-bar" max="1" aria-label="Collected accounts"></progress>
+    <div class="progress-foot"><span id="progress-elapsed">00:00 elapsed</span><span id="progress-percent"></span></div>
+  </section>
   <div class="metrics" aria-label="Relationship counts">
     <button class="metric" data-view="followers"><span>Followers</span><strong id="metric-followers">—</strong><small>Current snapshot</small></button>
     <button class="metric" data-view="following"><span>Following</span><strong id="metric-following">—</strong><small>Current snapshot</small></button>

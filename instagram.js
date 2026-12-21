@@ -30,7 +30,9 @@ export async function instagramPage(command, args = {}) {
   const exact = (root,label) => buttons(root).filter(e=>text(e)===label || norm(e.getAttribute('aria-label'))===label);
   const dialogs=()=>all(document,'[role="dialog"],dialog[open],[aria-modal="true"]');
   const dialog=()=>dialogs().at(-1);
+  let activeScanPanel=null;
   const assertPage = () => {
+    if(activeScanPanel?.cancelled)throw Error('Scan cancelled. Previous snapshot preserved.');
     if(location.hostname!=='www.instagram.com') throw Error('Instagram tab navigated away.');
     if(location.pathname.startsWith('/accounts/login') || all(document,'input[name="password"]').length) throw Error('Log in to Instagram in Chrome, then try again.');
     if(/^\/(challenge|checkpoint|accounts\/suspended)/.test(location.pathname)) throw Error('Instagram requires account verification. Stop and complete it on Instagram.');
@@ -165,11 +167,11 @@ export async function instagramPage(command, args = {}) {
       String(a.innerText||'').split(/\n/).some(l=>clean(l)===name) ||
       all(a,'span,div').some(e=>labels(e).some(l=>clean(l)===name));
   }
-  function rows(d) {
+  function rows(d,known=null) {
     const result = new Map();
-    for(const a of all(d,'a[href]')) {
+    for(const a of d.querySelectorAll('a[href]')) {
       const name=getName(a.getAttribute('href'));
-      if(!name || !usernameLabel(a,name)) continue;
+      if(!name || known?.has(name) || result.has(name) || !visible(a) || !usernameLabel(a,name)) continue;
       let parent=a, avatar='';
       for(let i=0;i<6 && parent && parent!==d;i++,parent=parent.parentElement) {
         const img=all(parent,'img').find(e=>e.currentSrc||e.src);
@@ -180,10 +182,53 @@ export async function instagramPage(command, args = {}) {
     return result;
   }
   const scrollBox=d=>{
-    const scrollables=[d,...all(d,'div,ul,section,[role="list"]')].filter(e=>e.clientHeight>0&&e.scrollHeight>e.clientHeight+5&&/auto|scroll|hidden/.test(getComputedStyle(e).overflowY));
-    return scrollables.sort((a,b)=>rows(b).size-rows(a).size||a.clientHeight-b.clientHeight)[0]||
-      (all(document,'main,[role="main"]').includes(d)?document.scrollingElement:null);
+    const candidates=[d,...all(d,'div,ul,section,[role="list"]')].filter(e=>e.clientHeight>0&&e.scrollHeight>e.clientHeight+5&&/auto|scroll|hidden/.test(getComputedStyle(e).overflowY));
+    // Calculate each candidate's score once, not inside the sort comparator.
+    const scored=candidates.map(el=>({el,links:el.querySelectorAll('a[href]').length,auto:/auto|scroll/.test(getComputedStyle(el).overflowY)}));
+    scored.sort((a,b)=>Number(b.auto)-Number(a.auto)||b.links-a.links||a.el.clientHeight-b.el.clientHeight);
+    return scored[0]?.el||(all(document,'main,[role="main"]').includes(d)?document.scrollingElement:null);
   };
+  // Local overlay mounted outside Instagram's list. A shadow root prevents
+  // the website's styling or DOM selectors from affecting the progress UI.
+  function scanPanel(kind,scanId) {
+    const host=document.createElement('div');
+    Object.assign(host.style,{position:'fixed',right:'20px',bottom:'20px',zIndex:'2147483647',maxWidth:'calc(100vw - 40px)'});
+    const root=host.attachShadow?host.attachShadow({mode:'open'}):host;
+    const make=(tag,style,value)=>{const e=document.createElement(tag);Object.assign(e.style,style);if(value!==undefined)e.textContent=value;return e;};
+    const box=make('div',{width:'320px',maxWidth:'calc(100vw - 40px)',boxSizing:'border-box',background:'#ffffff',color:'#1b2232',border:'1px solid #e0dcec',borderRadius:'16px',padding:'18px',boxShadow:'0 8px 32px #211a4940',font:'14px system-ui, sans-serif'});
+    const title=make('strong',{display:'block',fontSize:'15px',color:'#6554c0'},'Followback • Scanning '+kind);
+    const number=make('div',{fontSize:'28px',fontWeight:'750',letterSpacing:'-1px',marginTop:'8px',fontVariantNumeric:'tabular-nums'},'0 / —');
+    const progress=make('progress',{width:'100%',height:'12px',margin:'10px 0 4px',accentColor:'#6554c0'});
+    progress.max=1;
+    const message=make('div',{fontSize:'12px',color:'#606979',minHeight:'32px',lineHeight:'1.45'},'Opening Instagram list…');
+    const time=make('span',{color:'#747c8c',fontSize:'12px',fontVariantNumeric:'tabular-nums'},'00:00 elapsed');
+    const footer=make('div',{display:'flex',alignItems:'center',justifyContent:'space-between',marginTop:'12px'});
+    const cancel=make('button',{border:'1px solid #ddd8ee',color:'#6554c0',background:'#fff',font:'600 12px system-ui',padding:'7px 12px',borderRadius:'8px',cursor:'pointer'},'Cancel scan');
+    cancel.type='button';
+    let cancelled=false;
+    cancel.addEventListener('click',()=>{cancelled=true;cancel.disabled=true;message.textContent='Cancelling — previous snapshot will be preserved.';});
+    footer.append(time,cancel);
+    box.append(title,number,progress,message,footer);root.append(box);
+    host.setAttribute('aria-label','Followback scan progress');host.setAttribute('role','region');
+    document.body.append(host);
+    const started=Date.now();
+    function update(loaded,total,status='Loading accounts…',phase='scanning'){
+      const elapsed=Math.max(0,Math.floor((Date.now()-started)/1000));
+      const mins=Math.floor(elapsed/60),secs=elapsed%60;
+      number.textContent=loaded.toLocaleString()+' / '+(total==null?'—':total.toLocaleString());
+      if(total===null){progress.removeAttribute('value');}else{
+        progress.max=Math.max(1,total);progress.value=total===0?1:Math.min(loaded,total);
+      }
+      message.textContent=status;
+      time.textContent=String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+' elapsed';
+      // The only recipient is this extension's dashboard; no network access.
+      try{
+        const sent=globalThis.chrome?.runtime?.sendMessage?.({type:'followback-scan-progress',scanId,kind,loaded,total,elapsed,status,phase});
+        sent?.catch?.(()=>{});
+      }catch{}
+    }
+    return {get cancelled(){return cancelled;},update,remove:()=>host.remove()};
+  }
   async function openList(owner,kind,allowManual=true) {
     const root=await ownHeader(owner);
     if(dialogs().length)throw Error('An Instagram popup is already open. Dismiss it, then scan again.');
@@ -223,35 +268,58 @@ export async function instagramPage(command, args = {}) {
     if(command==='scan') {
       const kind=args.kind;
       if(!['followers','following'].includes(kind)) throw Error('Invalid relationship list.');
-      const {d,total:visibleTotal}=await openList(owner,kind);
-      const total=visibleTotal ?? args.expected;
-      if(!Number.isSafeInteger(total)||total<0) throw Error('The exact '+kind+' count could not be read. Open the dashboard exact-count options, enter the verified current number and scan again, or use the JSON export.');
-      if(visibleTotal!==null && args.expected!=null && visibleTotal!==args.expected) throw Error('The '+kind+' count changed. Clear the manual count and try again.');
-      const found=new Map();
-      const end=Date.now()+240000;
-      let stagnant=0,last=0;
-      while(Date.now()<end) {
-        assertPage();
-        if(!isListOpen(d,owner,kind)) throw Error('The relationship list was closed or navigated away. Scan cancelled.');
-        for(const [name,row] of rows(d)) {
-          if(name!==owner) found.set(name,row);
+      const panel=scanPanel(kind,args.scanId);
+      activeScanPanel=panel;
+      panel.update(0,null,'Opening '+kind+' list…','opening');
+      try{
+        const {d,total:visibleTotal}=await openList(owner,kind);
+        const total=visibleTotal ?? args.expected;
+        if(!Number.isSafeInteger(total)||total<0) throw Error('The exact '+kind+' count could not be read. Open the dashboard exact-count options, enter the verified current number and scan again, or use the JSON export.');
+        if(visibleTotal!==null && args.expected!=null && visibleTotal!==args.expected) throw Error('The '+kind+' count changed. Clear the manual count and try again.');
+        const found=new Map();
+        let scroller=null,lastProgress=Date.now(),lastMessage=0,lastCount=-1,lastScrollCheck=0;
+        // No wall-clock or account-count cap; only verified completion, user
+        // cancellation, page closure, source inconsistency or explicit Instagram
+        // restrictions end the scan. If Instagram stops loading, remain waiting.
+        for(;;) {
+          if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};
+          assertPage();
+          if(!isListOpen(d,owner,kind)) throw Error('The relationship list was closed or navigated away. Scan cancelled.');
+          for(const [name,row] of rows(d,found)) if(name!==owner) found.set(name,row);
+          if(found.size>total) throw Error('The list exceeded the profile count. No snapshot saved.');
+          if(found.size!==lastCount){lastCount=found.size;lastProgress=Date.now();}
+          const waiting=Date.now()-lastProgress>=12000;
+          if(Date.now()-lastMessage>=800||found.size===total||lastMessage===0){
+            panel.update(found.size,total,waiting?'Waiting for Instagram to load more. You may scroll the list manually, or cancel.':'Collecting '+kind+'…',waiting?'waiting':'scanning');
+            lastMessage=Date.now();
+          }
+          if(found.size===total) {
+            // A full list must agree with the displayed count and remain stable.
+            await sleep(750);
+            if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};
+            assertPage();
+            if(!isListOpen(d,owner,kind))throw Error('The relationship list was closed before verification.');
+            for(const [name,row] of rows(d,found)) if(name!==owner) found.set(name,row);
+            if(found.size!==total) throw Error('The list changed while scanning. Retry.');
+            if(total===0 && rows(d).size) throw Error('Unexpected entries were found in the empty list.');
+            panel.update(found.size,total,'List verified.','complete');
+            return {ok:true,items:[...found.values()],total};
+          }
+          if(!scroller||!scroller.isConnected||!visible(scroller)||scroller.scrollHeight<=scroller.clientHeight+5||(waiting&&Date.now()-lastScrollCheck>5000)){scroller=scrollBox(d);lastScrollCheck=Date.now();}
+          let moved=false;
+          if(scroller){
+            const before=scroller.scrollTop||0;
+            const max=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
+            // Small overlap prevents missing virtualized rows. Faster polling
+            // while moving, slower idle polling at Instagram's loading boundary.
+            if(before<max-1){
+              scroller.scrollTop=Math.min(max,before+Math.max(160,Math.floor(scroller.clientHeight*.92)));
+              moved=(scroller.scrollTop||0)>before;
+            }
+          }
+          await sleep(moved?350:waiting?1800:900);
         }
-        if(found.size>total) throw Error('The list exceeded the profile count. No snapshot saved.');
-        if(found.size===total) {
-          // A full list must agree with the displayed count and remain stable.
-          await sleep(750);
-          for(const [name,row] of rows(d)) if(name!==owner) found.set(name,row);
-          if(found.size!==total) throw Error('The list changed while scanning. Retry.');
-          if(total===0 && rows(d).size) throw Error('Unexpected entries were found in the empty list.');
-          return {ok:true,items:[...found.values()],total};
-        }
-        if(last===found.size) stagnant++; else {stagnant=0;last=found.size;}
-        if(stagnant>=12) throw Error('Instagram loaded only '+found.size+' of '+total+' '+kind+'. No partial scan was saved. Try again or use JSON export.');
-        const scroller=scrollBox(d);
-        if(scroller) scroller.scrollTop+=Math.max(200,Math.floor(scroller.clientHeight*.8));
-        await sleep(850);
-      }
-      throw Error('Scan timed out before all '+total+' accounts loaded.');
+      }catch(error){if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};throw error;}finally{panel.remove();activeScanPanel=null;}
     }
     if(command==='unfollow') {
       const target=norm(args.target);

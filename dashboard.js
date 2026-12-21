@@ -22,6 +22,26 @@ function showStatus(message,type='info',cancel=false) {
   $('statusText').textContent=message;
   $('cancel').hidden=!cancel;
 }
+function updateProgress({kind,loaded=0,total=null,elapsed=0,status='Opening Instagram list…',phase='opening'}){
+  $('scan-progress').hidden=false;
+  $('progress-stage').textContent=(kind==='following'?'2 / 2 · Following':'1 / 2 · Followers')+(phase==='waiting'?' · Waiting':'');
+  $('progress-number').textContent=loaded.toLocaleString()+' / '+(total==null?'—':total.toLocaleString());
+  $('progress-message').textContent=status;
+  const bar=$('progress-bar');
+  if(total===null){bar.removeAttribute('value');$('progress-percent').textContent='';}
+  else{bar.max=Math.max(1,total);bar.value=total===0?1:Math.min(loaded,total);$('progress-percent').textContent=(total===0?100:Math.min(100,Math.floor(loaded/total*100)))+'%';}
+  $('progress-elapsed').textContent=String(Math.floor(elapsed/60)).padStart(2,'0')+':'+String(elapsed%60).padStart(2,'0')+' elapsed';
+}
+// Messages are accepted only from the dedicated Instagram tab and the active
+// scan token/stage. Nothing about the scanned usernames is transmitted here.
+chrome.runtime.onMessage.addListener((message,sender)=>{
+  if(message?.type!=='followback-scan-progress'||task?.type!=='scan'||task.cancelled||
+     sender.id!==chrome.runtime.id||sender.tab?.id!==task.tab||message.scanId!==task.id||message.kind!==task.kind)return;
+  if(!Number.isSafeInteger(message.loaded)||message.loaded<0||
+     !(message.total===null||Number.isSafeInteger(message.total)&&message.total>=0)||
+     !Number.isSafeInteger(message.elapsed)||message.elapsed<0||typeof message.status!=='string')return;
+  updateProgress(message);
+});
 function updateControls(){
   const busy=!!task;
   for(const id of ['scan','owner','importFiles','exportAt','import','expectedFollowers','expectedFollowing','reset','backup']) $(id).disabled=busy;
@@ -138,31 +158,38 @@ async function runScan(){
   let owner,counts;
   try {owner=getOwner();counts={followers:expected('expectedFollowers'),following:expected('expectedFollowing')};}
   catch(error){showStatus(error.message,'error');return;}
-  const current={type:'scan',cancelled:false,tab:null};task=current; render();
+  const current={type:'scan',cancelled:false,tab:null,id:crypto.randomUUID(),kind:'followers'};task=current;render();$('scan-progress').hidden=true;
   try{
     if(!await allowInstagram())throw Error('Instagram site access is required to scan. You can still import a JSON export.');
     checkTask(current);
     showStatus('Scanning followers — keep the Instagram tab open. If Followback asks you to click Followers, click it on your profile.','info',true);
+    updateProgress({kind:'followers'});
     await openTab(current,profile(owner));
-    const followers=await execute(current,owner,'scan',{kind:'followers',expected:counts.followers});
-    if(!followers.ok)throw Error(followers.message);
+    const followers=await execute(current,owner,'scan',{kind:'followers',expected:counts.followers,scanId:current.id});
+    if(!followers.ok){if(followers.cancelled)current.cancelled=true;throw Error(followers.message);}
     showStatus('Collected '+followers.total+' followers. Scanning following list — click Following if requested.','info',true);
+    current.kind='following';updateProgress({kind:'following'});
     await chrome.tabs.update(current.tab,{url:profile(owner)});
     // Wait for the old page (and its dialog) to unload.
     await delay(900);
-    const following=await execute(current,owner,'scan',{kind:'following',expected:counts.following});
-    if(!following.ok)throw Error(following.message);
+    const following=await execute(current,owner,'scan',{kind:'following',expected:counts.following,scanId:current.id});
+    if(!following.ok){if(following.cancelled)current.cancelled=true;throw Error(following.message);}
     checkTask(current);
     const next=commitSnapshot(state,{owner,at:new Date().toISOString(),source:'scan',followers:followers.items,following:following.items});
     await save(next);
+    $('scan-progress').hidden=true;
     showStatus('Scan complete. '+followers.total+' followers and '+following.total+' following verified.','success');
-  }catch(error){showStatus(current.cancelled?'Scan cancelled. Previous snapshot preserved.':error.message+(current.tab!=null?' Your Instagram tab is left open for inspection.':''),'error');}
+  }catch(error){
+    if(current.cancelled)$('scan-progress').hidden=true;
+    else if(!$('scan-progress').hidden)$('progress-message').textContent='Scan stopped. No partial snapshot was saved.';
+    showStatus(current.cancelled?'Scan cancelled. Previous snapshot preserved.':error.message+(current.tab!=null?' Your Instagram tab is left open for inspection.':''),'error');
+  }
   finally{await finish(current,!current.cancelled&&$('status').classList.contains('error'));}
 }
 async function runUnfollow(target){
   if(task||!categories(state).nonFollowers.some(x=>x.username===target))return;
   // One explicit individual click; no queues, bulk actions or automatic retries.
-  const current={type:'unfollow',cancelled:false,tab:null};task=current;render();
+  const current={type:'unfollow',cancelled:false,tab:null};task=current;render();$('scan-progress').hidden=true;
   let keep=false;
   try{
     if(!await allowInstagram()) throw Error('Instagram site access is required for unfollow.');
@@ -188,7 +215,7 @@ async function importSnapshot(){
     if(!Number.isFinite(time.getTime())||time.getTime()>Date.now()) throw Error('Enter the snapshot export date and time (not in the future).');
     if(!confirm('Use these complete JSON files from @'+owner+' from '+date(time)+'? Only import all files from one all-time export.'))return;
   }catch(error){showStatus(error.message,'error');return;}
-  const current={type:'import',cancelled:false};task=current;render();
+  const current={type:'import',cancelled:false};task=current;render();$('scan-progress').hidden=true;
   try{
     const files=await Promise.all([...$('importFiles').files].map(async f=>({name:f.name,data:JSON.parse(await f.text())})));
     const lists=parseExportFiles(files);
@@ -211,7 +238,7 @@ $('backup').addEventListener('click',()=>{
 });
 $('reset').addEventListener('click',async()=>{
   if(task||!confirm('Permanently clear your account, snapshots and history from this browser?'))return;
-  await chrome.storage.local.remove(STORAGE_KEY);state=emptyState();$('owner').value='';$('expectedFollowers').value='';$('expectedFollowing').value='';render();showStatus('Local data cleared.','success');
+  await chrome.storage.local.remove(STORAGE_KEY);$('scan-progress').hidden=true;state=emptyState();$('owner').value='';$('expectedFollowers').value='';$('expectedFollowing').value='';render();showStatus('Local data cleared.','success');
 });
 // Update any other dashboard instance when storage changes, and do not allow
 // a dashboard to cache stale state from another instance.
