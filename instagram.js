@@ -64,19 +64,27 @@ export async function instagramPage(command, args = {}) {
     return all(root,'span,div').some(e=>labels(e).includes('edit profile') &&
       ![...e.children].some(child=>labels(child).includes('edit profile')));
   }
-  function ownerMenu(owner) {
-    // Secondary proof: Instagram's own navigation Profile link points to the
-    // exact requested account, rather than an unrelated viewed profile.
-    return all(document,'a[href]').some(a=>route(a)==='/'+owner && (
-      labels(a).includes('profile') || labels(a).includes('your profile') ||
-      !!a.querySelector('svg[aria-label="Profile"],img[alt*="profile picture" i]') &&
-      !!a.closest('nav,[role="navigation"],aside')
-    ));
+  function activeProfile() {
+    // Only Instagram's navigation Profile link is a reliable account switch
+    // signal. Generic profile pictures elsewhere are not owner evidence.
+    const names=new Set();
+    for(const a of all(document,'a[href]')){
+      const name=getName(a.getAttribute('href'));
+      if(!name)continue;
+      const explicit=labels(a).includes('profile')||labels(a).includes('your profile');
+      const nav=a.closest('nav,[role="navigation"],aside');
+      const icon=!!a.querySelector('svg[aria-label="Profile"]');
+      const avatar=!!a.querySelector('img[alt*="profile picture" i]');
+      if(explicit||icon||nav&&avatar)names.add(name);
+    }
+    return names.size===1?[...names][0]:null;
   }
   function profileContext(owner) {
     if(path()!=='/'+owner) return null;
+    const active=activeProfile();
+    if(active&&active!==owner)throw Error('Instagram appears to be signed into @'+active+', not @'+owner+'. Switch to your own account before scanning.');
     for(const root of profileRoots()) if(ownerProof(root,owner)) return root;
-    if(ownerMenu(owner)) return all(document,'main,[role="main"]').at(0)||document;
+    if(active===owner) return all(document,'main,[role="main"]').at(0)||document;
     return null;
   }
   async function ownHeader(owner) {
@@ -168,34 +176,52 @@ export async function instagramPage(command, args = {}) {
       String(a.innerText||'').split(/\n/).some(l=>clean(l)===name) ||
       all(a,'span,div').some(e=>labels(e).some(l=>clean(l)===name));
   }
-  // A row may contain a display name, image-only hyperlink, or username
-  // split between nested elements. The verified profile href is authoritative
-  // when the surrounding row also has a genuine relationship control.
-  function relationshipRow(a,name,d,kind) {
-    const acceptable=kind==='following'?['following','requested']:['following','follow','follow back','remove','requested'];
+  // A row may contain a display name or image-only hyperlink. The profile
+  // href identifies the username, but the relationship control matters too.
+  function actionState(label,name) {
+    const v=norm(label);
+    if(['following','unfollow'].includes(v)||v==='following @'+name||v==='unfollow @'+name||v==='unfollow '+name)return 'following';
+    if(['follow','follow back','requested'].includes(v)||v==='follow @'+name||v==='follow '+name||v==='follow back @'+name)return 'not-following';
+    if(v==='remove')return 'remove';
+    return 'unknown';
+  }
+  function relationshipRow(a,name,d) {
+    let fallback=null;
     for(let row=a.parentElement,i=0;row&&row!==d&&i<8;row=row.parentElement,i++){
       const links=[...row.querySelectorAll('a[href]')].map(x=>getName(x.getAttribute('href'))).filter(Boolean);
       const unique=new Set(links);
       if(unique.size>1)break;
       if(!unique.has(name))continue;
-      if(buttons(row).some(b=>labels(b).some(l=>acceptable.includes(l))))return row;
-      // Some layouts expose the same profile once on the avatar and again
-      // on the name, but no semantic button. This is stronger than text alone.
-      if(links.length>=2&&all(row,'img').length)return row;
+      const states=new Set(buttons(row).flatMap(b=>labels(b).map(l=>actionState(l,name))).filter(x=>x!=='unknown'));
+      if(states.size){
+        // If Instagram renders contradictory text and ARIA labels, treat the
+        // relationship as unconfirmed instead of inventing a positive match.
+        const state=states.has('not-following')?'not-following':states.has('following')?'following':'remove';
+        return {row,state};
+      }
+      if(links.length>=2&&all(row,'img').length)fallback={row,state:'unknown'};
     }
-    return null;
+    return fallback;
   }
-  function rows(d,known=null,kind='followers',scope=d,unverified=null) {
+  function rows(d,known=null,kind='followers',scope=d,unverified=null,conflicts=null,reviewKnown=false) {
     const result = new Map();
     const anchors=[...scope.querySelectorAll('a[href]')];
     if(scope.matches?.('a[href]'))anchors.unshift(scope);
     for(const a of anchors) {
       const name=getName(a.getAttribute('href'));
-      if(!name || known?.has(name) || result.has(name) || !visible(a) || !d.contains(a)) continue;
-      const corroborated=relationshipRow(a,name,d,kind);
-      if(!usernameLabel(a,name)&&!corroborated){unverified?.add(name);continue;}
+      if(!name || known?.has(name)&&!reviewKnown || result.has(name) || !visible(a) || !d.contains(a)) continue;
+      const evidence=relationshipRow(a,name,d);
+      if(kind==='following'&&evidence?.state==='not-following'){
+        // Blue Follow / Follow Back / Requested controls contradict the claim
+        // that the viewer follows this row. Never put them into a following
+        // snapshot, even when Instagram places them inside the Following popup.
+        conflicts?.add(name);known?.delete(name);result.delete(name);continue;
+      }
+      if(kind==='following'&&conflicts?.has(name)&&evidence?.state!=='following')continue;
+      if(evidence?.state==='following')conflicts?.delete(name);
+      if(!usernameLabel(a,name)&&!evidence){unverified?.add(name);continue;}
       unverified?.delete(name);
-      let parent=corroborated||a, avatar='';
+      let parent=evidence?.row||a, avatar='';
       for(let i=0;i<6 && parent && parent!==d;i++,parent=parent.parentElement) {
         const img=all(parent,'img').find(e=>e.currentSrc||e.src);
         if(img) {avatar=img.currentSrc||img.src;break;}
@@ -299,10 +325,23 @@ export async function instagramPage(command, args = {}) {
         const total=visibleTotal ?? args.expected;
         if(!Number.isSafeInteger(total)||total<0) throw Error('The exact '+kind+' count could not be read. Open the dashboard exact-count options, enter the verified current number and scan again, or use the JSON export.');
         if(visibleTotal!==null && args.expected!=null && visibleTotal!==args.expected) throw Error('The '+kind+' count changed. Clear the manual count and try again.');
-        const found=new Map(),unverified=new Set();
-        const collect=(scope=d)=>{
-          for(const [name,row] of rows(d,found,kind,scope,unverified))if(name!==owner)found.set(name,row);
+        const found=new Map(),unverified=new Set(),conflicts=new Set();
+        const collect=(scope=d,reviewKnown=false)=>{
+          for(const [name,row] of rows(d,found,kind,scope,unverified,conflicts,reviewKnown))if(name!==owner)found.set(name,row);
         };
+        function collectChanged(node){
+          // Button text can change without its profile link changing. Recheck
+          // only the nearest row that contains one profile, not the whole list.
+          let el=node?.nodeType===1?node:node?.parentElement;
+          for(let i=0;el&&el!==d&&i<8;i++,el=el.parentElement){
+            const linked=new Set([...el.querySelectorAll('a[href]')].map(a=>getName(a.getAttribute('href'))).filter(Boolean));
+            if(el.matches?.('a[href]')){
+              const name=getName(el.getAttribute('href'));if(name)linked.add(name);
+            }
+            if(linked.size>1)break;
+            if(linked.size===1){collect(el,true);return;}
+          }
+        }
         // Capture transient rows as Instagram mounts/recycles them, in addition
         // to periodic complete DOM passes. No external/private API calls.
         let observer=null;
@@ -310,9 +349,9 @@ export async function instagramPage(command, args = {}) {
           observer=new MutationObserver(records=>{
             if(panel.cancelled)return;
             for(const record of records){
-              if(record.type==='attributes'&&record.target?.nodeType===1)collect(record.target);
-              else if(record.type==='characterData'&&record.target?.parentElement)collect(record.target.parentElement.closest('a[href]')||record.target.parentElement);
-              for(const node of record.addedNodes||[])if(node.nodeType===1&&d.contains(node))collect(node);
+              if(record.type==='attributes'||record.type==='characterData')collectChanged(record.target);
+              if(record.type==='childList')collectChanged(record.target);
+              for(const node of record.addedNodes||[])if(node.nodeType===1&&d.contains(node))collect(node,true);
             }
           });
           observer.observe(d,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['href','aria-label']});
@@ -326,7 +365,7 @@ export async function instagramPage(command, args = {}) {
             if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};
             assertPage();
             if(!isListOpen(d,owner,kind)) throw Error('The relationship list was closed or navigated away. Scan cancelled.');
-            collect();
+            collect(d,verifiedAgain&&sweep==='reverse'&&kind==='following');
             if(found.size>total) throw Error('The list exceeded the profile count. No snapshot saved.');
             if(found.size!==lastCount){lastCount=found.size;lastProgress=Date.now();}
             const waiting=Date.now()-lastProgress>=12000;
@@ -346,10 +385,11 @@ export async function instagramPage(command, args = {}) {
               status='Verifying list again to recover any skipped accounts…';phase='verifying';
             }else if(finalBottom){
               const missing=total-found.size;
-              status='Reached the visible end after verification. '+missing.toLocaleString()+' accounts are still missing. Instagram may not expose them here; use the JSON export if unchanged.';phase='waiting';
+              status='Reached the visible end after verification. '+missing.toLocaleString()+' accounts are still missing. '+(conflicts.size?'Instagram returned '+conflicts.size.toLocaleString()+' conflicting Follow/Requested rows (excluded). ':'')+'Use a complete Instagram JSON export if unchanged.';phase='waiting';
             }else if(waiting){
-              status='Waiting for Instagram to load more. You may scroll the list manually, or cancel.';phase='waiting';
+              status='Waiting for Instagram to load more. '+(conflicts.size?conflicts.size.toLocaleString()+' Follow/Requested rows excluded; check your logged-in account or use the JSON export.':'You may scroll the list manually, or cancel.');phase='waiting';
             }
+            if(conflicts.size&&phase!=='waiting')status+=' '+conflicts.size.toLocaleString()+' Follow/Requested rows excluded.';
             if(Date.now()-lastMessage>=800||found.size===total||lastMessage===0){
               panel.update(found.size,total,status,phase);lastMessage=Date.now();
             }
@@ -359,8 +399,8 @@ export async function instagramPage(command, args = {}) {
               if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};
               assertPage();
               if(!isListOpen(d,owner,kind))throw Error('The relationship list was closed before verification.');
-              collect();
-              if(found.size!==total) throw Error('The list changed while scanning. Retry.');
+              collect(d,true);
+              if(found.size!==total) {lastProgress=Date.now();continue;}
               if(total===0 && rows(d,null,kind).size) throw Error('Unexpected entries were found in the empty list.');
               panel.update(found.size,total,'List verified.','complete');
               return {ok:true,items:[...found.values()],total};

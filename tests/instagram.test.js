@@ -34,13 +34,15 @@ class Element {
   click(){this.onClick?.();}
 }
 const el=(tag,attrs,text,...children)=>{let e=new Element(tag,attrs,text);e.append(...children);return e;};
-function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,displayNames=false,virtualCount=0,reverseRecovery=false,staticMismatch=false}={}){
+function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,displayNames=false,virtualCount=0,reverseRecovery=false,staticMismatch=false,blueRow=false,extraSuggestion=false,activeUsername=null}={}){
   const body=el('body'),doc=el('document',{},'',body);
   doc.body=body;doc.createElement=tag=>el(tag);doc.scrollingElement=body;
   const profile=el(modern?'article':'main'),controls=el(modern?'section':'header');
   body.append(profile);profile.append(controls);
+  if(activeUsername)body.append(el('nav',{},'',el('a',{href:'/'+activeUsername+'/'},'Profile')));
   if(own)controls.append(modern?el('div',{},'',el('span',{},'Edit profile')):el('a',{href:'/accounts/edit/'},'Edit profile'));
   const handles=['alice','bob'];
+  if(extraSuggestion)handles.push('suggested_account');
   if(virtualCount)count=virtualCount;
   if(reverseRecovery||staticMismatch)count=3;
   const link=modern?el('div',{role:'button'},'',el('span',{},String(count)),el('span',{},kind)):el('a',{href:'/myaccount/'+kind+'/'},'',el('span',{title:String(count)},String(count)),el('span',{},kind));
@@ -70,7 +72,7 @@ function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,d
       }});
     }
     for(const name of handles){
-      const row=el('div',{},'',el('a',{href:(displayNames?'https://instagram.com/_u/':'/')+name+'/'},'',el('span',{},displayNames?'Different display name':name)),el('button',{},'Following'));
+      const row=el('div',{},'',el('a',{href:(displayNames?'https://instagram.com/_u/':'/')+name+'/'},'',el('span',{},displayNames?'Different display name':name)),el('button',{},(blueRow&&name==='bob'||name==='suggested_account')?'Follow':'Following'));
       if(delayed&&name==='bob')doc.addDelayedRow=()=>{if(!dialog.contains(row))dialog.append(row);};else dialog.append(row);
       row.querySelector('button').onClick=()=>{
         const confirm=el('div',{role:'dialog'},'Unfollow @'+name+'?',el('button',{},'Unfollow'));
@@ -156,4 +158,24 @@ test('a genuinely short visible list is reported as incomplete, never a valid sn
   const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
   assert.equal(result.ok,false);assert.equal(result.cancelled,true);assert.equal(result.items,undefined);
   assert.ok(document.progressMessages.some(m=>m.status.includes('still missing')&&m.loaded===2&&m.total===3));
+}));
+
+test('blue Follow rows in a Following popup never satisfy a missing relationship',()=>withDom({modern:true,kind:'following',blueRow:true,cancelAfter:2500},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,false);assert.equal(result.items,undefined);
+  assert.ok(document.progressMessages.some(m=>m.loaded===1&&m.total===2&&m.status.includes('Follow/Requested rows excluded')));
+}));
+test('suggested Follow account does not contaminate a complete Following snapshot',()=>withDom({modern:true,kind:'following',extraSuggestion:true},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,true,result.message);
+  assert.deepEqual(result.items.map(x=>x.username),['alice','bob']);
+}));
+test('blue Follow is valid on the Followers list (relationship is incoming)',()=>withDom({modern:true,kind:'followers',blueRow:true},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
+  assert.equal(result.ok,true,result.message);
+  assert.deepEqual(result.items.map(x=>x.username),['alice','bob']);
+}));
+test('an explicitly different logged-in profile stops the scan',()=>withDom({modern:true,activeUsername:'otheraccount'},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,false);assert.match(result.message,/signed into @otheraccount/);
 }));

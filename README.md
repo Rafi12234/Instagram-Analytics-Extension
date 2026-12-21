@@ -19,15 +19,15 @@ A Chrome Manifest V3 extension for your own Instagram account. It compares compl
 5. Scan again later to detect changes. **History** records detected additions/removals, when we observed them, and verified individual unfollows.
 6. Click **Unfollow** next to an account in either main category. The extension opens your own Following list, locates the exact username and clicks its Following control. When Instagram presents an unambiguous confirmation containing that username, it clicks Unfollow. If Instagram's confirmation cannot be safely identified, review and finish in the opened Instagram tab, then scan again. It only removes the account from the local list if a visible Follow/Follow Back button verifies the change. No bulk unfollows, scheduled mutations or retries.
 
-## Updating to version 1.0.3
+## Updating to version 1.0.4
 
-If updating an already installed copy, overwrite the files in the same unpacked extension folder and click **Reload** on its card at `chrome://extensions/`. Reopen the dashboard; its local history remains intact. Version 1.0.3 includes broader relationship-row detection, smaller overlapping scroll steps, live DOM mutation capture, and a reverse/forward verification pass if the list reaches its visible bottom before the expected count. It also removes the four-minute total scan timeout and the short no-progress cutoff. A live card on the Instagram tab and another progress panel on the dashboard show current counts, stage and elapsed time. If Instagram stops loading more accounts, the scan waits and shows a warning; use the Cancel scan button if necessary. A scan still stops for restrictions, navigation errors or inconsistent totals, and no partial result is saved.
+If updating an already installed copy, overwrite the files in the same unpacked extension folder and click **Reload** on its card at `chrome://extensions/`. Reopen the dashboard; its local history remains intact. Version 1.0.4 highlights and refuses contradictory Follow, Follow Back and Requested rows in the Following list, while correctly permitting those labels in the Followers list. It also checks an explicitly different signed-in account in the visible navigation. It includes broader relationship-row detection, smaller overlapping scroll steps, live DOM mutation capture, and a reverse/forward verification pass if the list reaches its visible bottom before the expected count. It also removes the four-minute total scan timeout and the short no-progress cutoff. A live card on the Instagram tab and another progress panel on the dashboard show current counts, stage and elapsed time. If Instagram stops loading more accounts, the scan waits and shows a warning; use the Cancel scan button if necessary. A scan still stops for restrictions, navigation errors or inconsistent totals, and no partial result is saved.
 
 ## If scanning fails
 
 Instagram changes its website layout, may show rounded counts, and may limit activity. The scanner uses the visible English-language web interface only; it will stop instead of bypassing restrictions or guessing incomplete results. If a count is rounded, you may enter the exact current number under **Import exported data or use exact counts**. Never guess a rounded value.
 
-If the progress panel reports fewer accounts than the profile total even after the verification pass, this is not a complete snapshot. The visible Instagram list and the displayed profile count may not agree, or a layout may still hide entries from the scanner. Do not use incomplete lists to infer unfollowers; import a complete all-time export instead.
+If the progress panel reports fewer accounts than the profile total even after the verification pass, this is not a complete snapshot. The visible Instagram list and the displayed profile count may not agree, or a layout may still hide entries from the scanner. Do not use incomplete lists to infer unfollowers; import a complete all-time export instead. In your own Following popup, a blue Follow button is contradictory to the expected following state. The extension excludes such rows instead of padding its results. They may appear because of a source inconsistency or because the active account differs from the viewed profile. The action label in the Followers list is not a test of the incoming relationship.
 
 A supported fallback works without Instagram page access:
 
@@ -48,7 +48,7 @@ A supported fallback works without Instagram page access:
 
 ## Development
 
-`npm test` runs the pure snapshot/export logic tests using Node.js 20 or later. `npm run check` checks module syntax. An optional browser smoke test is provided: run `npm install --no-save playwright`, `npx playwright install chromium`, and `node tests/browser-smoke.cjs`. The 20 data and simulated DOM tests plus syntax checks passed in the development workspace; its Chromium binary was missing so the browser smoke test could not run there.
+`npm test` runs the pure snapshot/export logic tests using Node.js 20 or later. `npm run check` checks module syntax. An optional browser smoke test is provided: run `npm install --no-save playwright`, `npx playwright install chromium`, and `node tests/browser-smoke.cjs`. The 24 data and simulated DOM tests plus syntax checks passed in the development workspace; its Chromium binary was missing so the browser smoke test could not run there.
 
 - `manifest.json` — Chrome extension configuration
 - `background.js` — opens the dashboard

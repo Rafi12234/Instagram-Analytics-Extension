@@ -31,7 +31,7 @@
     </div>
     <details id="options"><summary>Import exported data or use exact counts</summary>
       <div class="options-grid">
-        <div><h3>JSON export</h3><p>Select all follower JSON files and following.json from one full, all-time Instagram export.</p><input type="file" id="importFiles" accept=".json,application/json" multiple><label for="exportAt">Export snapshot date and time (local)</label><input type="datetime-local" id="exportAt"><button id="import" class="secondary-btn">Import snapshot</button></div>
+        <div><h3>JSON export</h3><p>Select all follower JSON files and following.json from one full, all-time Instagram export. <a href="https://srt.facebook.com/help/instagram/181231772500920" target="_blank" rel="noopener noreferrer">Export instructions ↗</a></p><input type="file" id="importFiles" accept=".json,application/json" multiple><label for="exportAt">Export snapshot date and time (local)</label><input type="datetime-local" id="exportAt"><button id="import" class="secondary-btn">Import snapshot</button></div>
         <div><h3>Optional exact counts</h3><p>Only fill these in if Instagram rounds a count (e.g. 1.2K). These must match the exact current numbers.</p><div class="counts"><label>Followers<input id="expectedFollowers" type="number" min="0" step="1" placeholder="Auto"></label><label>Following<input id="expectedFollowing" type="number" min="0" step="1" placeholder="Auto"></label></div></div>
       </div>
     </details>
