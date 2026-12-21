@@ -34,19 +34,43 @@ class Element {
   click(){this.onClick?.();}
 }
 const el=(tag,attrs,text,...children)=>{let e=new Element(tag,attrs,text);e.append(...children);return e;};
-function fixture({modern=false,own=true,count=2,kind='followers',delayed=false}={}){
+function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,displayNames=false,virtualCount=0,reverseRecovery=false,staticMismatch=false}={}){
   const body=el('body'),doc=el('document',{},'',body);
   doc.body=body;doc.createElement=tag=>el(tag);doc.scrollingElement=body;
   const profile=el(modern?'article':'main'),controls=el(modern?'section':'header');
   body.append(profile);profile.append(controls);
   if(own)controls.append(modern?el('div',{},'',el('span',{},'Edit profile')):el('a',{href:'/accounts/edit/'},'Edit profile'));
   const handles=['alice','bob'];
+  if(virtualCount)count=virtualCount;
+  if(reverseRecovery||staticMismatch)count=3;
   const link=modern?el('div',{role:'button'},'',el('span',{},String(count)),el('span',{},kind)):el('a',{href:'/myaccount/'+kind+'/'},'',el('span',{title:String(count)},String(count)),el('span',{},kind));
   controls.append(link);
   link.onClick=()=>{
     const dialog=el('section',{role:'dialog'},'',el('h2',{},kind));
+    if(virtualCount){
+      dialog.clientHeight=100;dialog.scrollHeight=virtualCount*20;dialog.overflow='auto';
+      let position=0;
+      const render=()=>{
+        const start=Math.floor(position/20);
+        dialog.children=dialog.children.slice(0,1);
+        for(let i=start;i<Math.min(virtualCount,start+5);i++){
+          const n='acct_'+String(i).padStart(4,'0');
+          dialog.append(el('div',{},'',el('a',{href:'/'+n+'/'},n),el('button',{},'Following')));
+        }
+      };
+      Object.defineProperty(dialog,'scrollTop',{get:()=>position,set:value=>{position=value;render();}});
+      render();body.append(dialog);return;
+    }
+    if(reverseRecovery||staticMismatch){
+      dialog.clientHeight=100;dialog.scrollHeight=400;dialog.overflow='auto';
+      let position=0,added=false;
+      Object.defineProperty(dialog,'scrollTop',{get:()=>position,set:value=>{
+        if(reverseRecovery&&value<position&&!added){added=true;dialog.append(el('div',{},'',el('a',{href:'/carl/'},'carl'),el('button',{},'Following')));}
+        position=value;
+      }});
+    }
     for(const name of handles){
-      const row=el('div',{},'',el('a',{href:'/'+name+'/'},'',el('span',{},name)),el('button',{},'Following'));
+      const row=el('div',{},'',el('a',{href:(displayNames?'https://instagram.com/_u/':'/')+name+'/'},'',el('span',{},displayNames?'Different display name':name)),el('button',{},'Following'));
       if(delayed&&name==='bob')doc.addDelayedRow=()=>{if(!dialog.contains(row))dialog.append(row);};else dialog.append(row);
       row.querySelector('button').onClick=()=>{
         const confirm=el('div',{role:'dialog'},'Unfollow @'+name+'?',el('button',{},'Unfollow'));
@@ -63,7 +87,7 @@ async function withDom(options,fn){
   let clock=0;
   globalThis.document=fixture(options);
   globalThis.location=new URL('https://www.instagram.com/myaccount/');
-  globalThis.getComputedStyle=()=>({display:'block',visibility:'visible',overflowY:'visible'});
+  globalThis.getComputedStyle=e=>({display:'block',visibility:'visible',overflowY:e.overflow||'visible'});
   globalThis.document.progressMessages=[];
   globalThis.chrome={runtime:{sendMessage:message=>{document.progressMessages.push(message);return Promise.resolve();}}};
   globalThis.setTimeout=(callback,ms)=>{clock+=ms;if(options.delayed&&clock>=300000)document.addDelayedRow?.();if(options.cancelAfter&&clock>=options.cancelAfter)document.querySelectorAll('button').find(b=>b.textContent==='Cancel scan')?.click();if(options.restrictAfter&&clock>=options.restrictAfter&&!document.restricted){document.restricted=true;document.body.append(el('div',{role:'alert'},'Try again later'));}callback();return 0;};
@@ -111,4 +135,25 @@ test('in-page cancel ends the scan and returns no partial account list',()=>with
 test('Instagram restriction still stops scanning instead of bypassing the warning',()=>withDom({modern:true,delayed:true,restrictAfter:2500},async()=>{
   const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
   assert.equal(result.ok,false);assert.match(result.message,/restricted/);assert.equal(result.items,undefined);
+}));
+
+test('exact profile href plus relationship row captures different display names',()=>withDom({modern:true,kind:'following',displayNames:true},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,true,result.message);assert.deepEqual(result.items.map(x=>x.username),['alice','bob']);
+}));
+test('overlapping scroll steps capture all 2,305 virtualized accounts without skipping rows',()=>withDom({modern:true,kind:'following',virtualCount:2305},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,true,result.message);assert.equal(result.items.length,2305);
+  assert.equal(new Set(result.items.map(x=>x.username)).size,2305);
+  assert.equal(result.items.at(-1).username,'acct_2304');
+}));
+test('bottom verification pass recovers accounts missed on the first forward pass',()=>withDom({modern:true,kind:'following',reverseRecovery:true},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,true,result.message);assert.deepEqual(result.items.map(x=>x.username),['alice','bob','carl']);
+  assert.ok(document.progressMessages.some(m=>m.phase==='verifying'||m.phase==='complete'));
+}));
+test('a genuinely short visible list is reported as incomplete, never a valid snapshot',()=>withDom({modern:true,kind:'following',staticMismatch:true,cancelAfter:45000},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,false);assert.equal(result.cancelled,true);assert.equal(result.items,undefined);
+  assert.ok(document.progressMessages.some(m=>m.status.includes('still missing')&&m.loaded===2&&m.total===3));
 }));

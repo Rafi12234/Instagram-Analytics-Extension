@@ -24,7 +24,7 @@ function showStatus(message,type='info',cancel=false) {
 }
 function updateProgress({kind,loaded=0,total=null,elapsed=0,status='Opening Instagram list…',phase='opening'}){
   $('scan-progress').hidden=false;
-  $('progress-stage').textContent=(kind==='following'?'2 / 2 · Following':'1 / 2 · Followers')+(phase==='waiting'?' · Waiting':'');
+  $('progress-stage').textContent=(kind==='following'?'2 / 2 · Following':'1 / 2 · Followers')+(phase==='waiting'?' · Waiting':phase==='verifying'?' · Verifying':'');
   $('progress-number').textContent=loaded.toLocaleString()+' / '+(total==null?'—':total.toLocaleString());
   $('progress-message').textContent=status;
   const bar=$('progress-bar');

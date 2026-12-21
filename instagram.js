@@ -22,8 +22,9 @@ export async function instagramPage(command, args = {}) {
   const getName = href => {
     try {
       const u = new URL(href,location.origin), p=u.pathname.split('/').filter(Boolean);
+      if(p[0]?.toLowerCase()==='_u')p.shift();
       const n=p[0]?.toLowerCase();
-      return u.origin===location.origin && p.length===1 && valid(n) && !reserved.has(n) ? n : null;
+      return u.protocol==='https:' && ['www.instagram.com','instagram.com'].includes(u.hostname) && p.length===1 && valid(n) && !reserved.has(n) ? n : null;
     } catch {return null;}
   };
   const buttons = root => all(root,'button,[role="button"]');
@@ -167,12 +168,34 @@ export async function instagramPage(command, args = {}) {
       String(a.innerText||'').split(/\n/).some(l=>clean(l)===name) ||
       all(a,'span,div').some(e=>labels(e).some(l=>clean(l)===name));
   }
-  function rows(d,known=null) {
+  // A row may contain a display name, image-only hyperlink, or username
+  // split between nested elements. The verified profile href is authoritative
+  // when the surrounding row also has a genuine relationship control.
+  function relationshipRow(a,name,d,kind) {
+    const acceptable=kind==='following'?['following','requested']:['following','follow','follow back','remove','requested'];
+    for(let row=a.parentElement,i=0;row&&row!==d&&i<8;row=row.parentElement,i++){
+      const links=[...row.querySelectorAll('a[href]')].map(x=>getName(x.getAttribute('href'))).filter(Boolean);
+      const unique=new Set(links);
+      if(unique.size>1)break;
+      if(!unique.has(name))continue;
+      if(buttons(row).some(b=>labels(b).some(l=>acceptable.includes(l))))return row;
+      // Some layouts expose the same profile once on the avatar and again
+      // on the name, but no semantic button. This is stronger than text alone.
+      if(links.length>=2&&all(row,'img').length)return row;
+    }
+    return null;
+  }
+  function rows(d,known=null,kind='followers',scope=d,unverified=null) {
     const result = new Map();
-    for(const a of d.querySelectorAll('a[href]')) {
+    const anchors=[...scope.querySelectorAll('a[href]')];
+    if(scope.matches?.('a[href]'))anchors.unshift(scope);
+    for(const a of anchors) {
       const name=getName(a.getAttribute('href'));
-      if(!name || known?.has(name) || result.has(name) || !visible(a) || !usernameLabel(a,name)) continue;
-      let parent=a, avatar='';
+      if(!name || known?.has(name) || result.has(name) || !visible(a) || !d.contains(a)) continue;
+      const corroborated=relationshipRow(a,name,d,kind);
+      if(!usernameLabel(a,name)&&!corroborated){unverified?.add(name);continue;}
+      unverified?.delete(name);
+      let parent=corroborated||a, avatar='';
       for(let i=0;i<6 && parent && parent!==d;i++,parent=parent.parentElement) {
         const img=all(parent,'img').find(e=>e.currentSrc||e.src);
         if(img) {avatar=img.currentSrc||img.src;break;}
@@ -184,8 +207,8 @@ export async function instagramPage(command, args = {}) {
   const scrollBox=d=>{
     const candidates=[d,...all(d,'div,ul,section,[role="list"]')].filter(e=>e.clientHeight>0&&e.scrollHeight>e.clientHeight+5&&/auto|scroll|hidden/.test(getComputedStyle(e).overflowY));
     // Calculate each candidate's score once, not inside the sort comparator.
-    const scored=candidates.map(el=>({el,links:el.querySelectorAll('a[href]').length,auto:/auto|scroll/.test(getComputedStyle(el).overflowY)}));
-    scored.sort((a,b)=>Number(b.auto)-Number(a.auto)||b.links-a.links||a.el.clientHeight-b.el.clientHeight);
+    const scored=candidates.map(el=>({el,links:[...el.querySelectorAll('a[href]')].filter(a=>getName(a.getAttribute('href'))).length,auto:/auto|scroll/.test(getComputedStyle(el).overflowY)})).filter(x=>x.links>0);
+    scored.sort((a,b)=>Number(b.auto)-Number(a.auto)||b.links-a.links||b.el.clientHeight-a.el.clientHeight);
     return scored[0]?.el||(all(document,'main,[role="main"]').includes(d)?document.scrollingElement:null);
   };
   // Local overlay mounted outside Instagram's list. A shadow root prevents
@@ -276,49 +299,87 @@ export async function instagramPage(command, args = {}) {
         const total=visibleTotal ?? args.expected;
         if(!Number.isSafeInteger(total)||total<0) throw Error('The exact '+kind+' count could not be read. Open the dashboard exact-count options, enter the verified current number and scan again, or use the JSON export.');
         if(visibleTotal!==null && args.expected!=null && visibleTotal!==args.expected) throw Error('The '+kind+' count changed. Clear the manual count and try again.');
-        const found=new Map();
+        const found=new Map(),unverified=new Set();
+        const collect=(scope=d)=>{
+          for(const [name,row] of rows(d,found,kind,scope,unverified))if(name!==owner)found.set(name,row);
+        };
+        // Capture transient rows as Instagram mounts/recycles them, in addition
+        // to periodic complete DOM passes. No external/private API calls.
+        let observer=null;
+        if(typeof MutationObserver==='function'){
+          observer=new MutationObserver(records=>{
+            if(panel.cancelled)return;
+            for(const record of records){
+              if(record.type==='attributes'&&record.target?.nodeType===1)collect(record.target);
+              else if(record.type==='characterData'&&record.target?.parentElement)collect(record.target.parentElement.closest('a[href]')||record.target.parentElement);
+              for(const node of record.addedNodes||[])if(node.nodeType===1&&d.contains(node))collect(node);
+            }
+          });
+          observer.observe(d,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['href','aria-label']});
+        }
         let scroller=null,lastProgress=Date.now(),lastMessage=0,lastCount=-1,lastScrollCheck=0;
-        // No wall-clock or account-count cap; only verified completion, user
-        // cancellation, page closure, source inconsistency or explicit Instagram
-        // restrictions end the scan. If Instagram stops loading, remain waiting.
-        for(;;) {
-          if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};
-          assertPage();
-          if(!isListOpen(d,owner,kind)) throw Error('The relationship list was closed or navigated away. Scan cancelled.');
-          for(const [name,row] of rows(d,found)) if(name!==owner) found.set(name,row);
-          if(found.size>total) throw Error('The list exceeded the profile count. No snapshot saved.');
-          if(found.size!==lastCount){lastCount=found.size;lastProgress=Date.now();}
-          const waiting=Date.now()-lastProgress>=12000;
-          if(Date.now()-lastMessage>=800||found.size===total||lastMessage===0){
-            panel.update(found.size,total,waiting?'Waiting for Instagram to load more. You may scroll the list manually, or cancel.':'Collecting '+kind+'…',waiting?'waiting':'scanning');
-            lastMessage=Date.now();
-          }
-          if(found.size===total) {
-            // A full list must agree with the displayed count and remain stable.
-            await sleep(750);
+        let sweep='forward',verifiedAgain=false,bottomSince=null;
+        try{
+          // There is no time or account count cap. A single reverse/forward
+          // verification pass covers missed virtualized rows on the same list.
+          for(;;) {
             if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};
             assertPage();
-            if(!isListOpen(d,owner,kind))throw Error('The relationship list was closed before verification.');
-            for(const [name,row] of rows(d,found)) if(name!==owner) found.set(name,row);
-            if(found.size!==total) throw Error('The list changed while scanning. Retry.');
-            if(total===0 && rows(d).size) throw Error('Unexpected entries were found in the empty list.');
-            panel.update(found.size,total,'List verified.','complete');
-            return {ok:true,items:[...found.values()],total};
-          }
-          if(!scroller||!scroller.isConnected||!visible(scroller)||scroller.scrollHeight<=scroller.clientHeight+5||(waiting&&Date.now()-lastScrollCheck>5000)){scroller=scrollBox(d);lastScrollCheck=Date.now();}
-          let moved=false;
-          if(scroller){
-            const before=scroller.scrollTop||0;
-            const max=Math.max(0,scroller.scrollHeight-scroller.clientHeight);
-            // Small overlap prevents missing virtualized rows. Faster polling
-            // while moving, slower idle polling at Instagram's loading boundary.
-            if(before<max-1){
-              scroller.scrollTop=Math.min(max,before+Math.max(160,Math.floor(scroller.clientHeight*.92)));
-              moved=(scroller.scrollTop||0)>before;
+            if(!isListOpen(d,owner,kind)) throw Error('The relationship list was closed or navigated away. Scan cancelled.');
+            collect();
+            if(found.size>total) throw Error('The list exceeded the profile count. No snapshot saved.');
+            if(found.size!==lastCount){lastCount=found.size;lastProgress=Date.now();}
+            const waiting=Date.now()-lastProgress>=12000;
+            if(!scroller||!scroller.isConnected||!visible(scroller)||scroller.scrollHeight<=scroller.clientHeight+5||(waiting&&Date.now()-lastScrollCheck>5000)){
+              scroller=scrollBox(d);lastScrollCheck=Date.now();
             }
+            const position=scroller?.scrollTop||0, max=scroller?Math.max(0,scroller.scrollHeight-scroller.clientHeight):0;
+            const atBottom=!!scroller&&position>=max-1;
+            if(atBottom&&sweep==='forward'&&found.size<total)bottomSince??=Date.now();else bottomSince=null;
+            if(atBottom&&waiting&&!verifiedAgain&&bottomSince!==null&&Date.now()-bottomSince>=5000){
+              sweep='reverse';verifiedAgain=true;bottomSince=null;
+            }
+            if(sweep==='reverse'&&position<=1)sweep='forward';
+            const finalBottom=verifiedAgain&&sweep==='forward'&&atBottom&&waiting&&bottomSince!==null&&Date.now()-bottomSince>=5000;
+            let status='Collecting '+kind+'…',phase='scanning';
+            if(sweep==='reverse'||verifiedAgain&&!atBottom){
+              status='Verifying list again to recover any skipped accounts…';phase='verifying';
+            }else if(finalBottom){
+              const missing=total-found.size;
+              status='Reached the visible end after verification. '+missing.toLocaleString()+' accounts are still missing. Instagram may not expose them here; use the JSON export if unchanged.';phase='waiting';
+            }else if(waiting){
+              status='Waiting for Instagram to load more. You may scroll the list manually, or cancel.';phase='waiting';
+            }
+            if(Date.now()-lastMessage>=800||found.size===total||lastMessage===0){
+              panel.update(found.size,total,status,phase);lastMessage=Date.now();
+            }
+            if(found.size===total) {
+              // A full list must agree with the displayed count and remain stable.
+              await sleep(750);
+              if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};
+              assertPage();
+              if(!isListOpen(d,owner,kind))throw Error('The relationship list was closed before verification.');
+              collect();
+              if(found.size!==total) throw Error('The list changed while scanning. Retry.');
+              if(total===0 && rows(d,null,kind).size) throw Error('Unexpected entries were found in the empty list.');
+              panel.update(found.size,total,'List verified.','complete');
+              return {ok:true,items:[...found.values()],total};
+            }
+            let moved=false;
+            if(scroller){
+              const before=scroller.scrollTop||0;
+              // Never jump farther than the actual viewport; overlapping 35%
+              // prevents missing rows in a small or virtualized list.
+              const step=Math.max(1,Math.floor(scroller.clientHeight*.65));
+              const next=sweep==='reverse'?Math.max(0,before-step):Math.min(max,before+step);
+              if(Math.abs(next-before)>0){
+                scroller.scrollTop=next;
+                moved=Math.abs((scroller.scrollTop||0)-before)>0;
+              }
+            }
+            await sleep(moved?500:waiting?1800:900);
           }
-          await sleep(moved?350:waiting?1800:900);
-        }
+        }finally{observer?.disconnect();}
       }catch(error){if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};throw error;}finally{panel.remove();activeScanPanel=null;}
     }
     if(command==='unfollow') {
