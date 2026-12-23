@@ -23,7 +23,7 @@
   <div class="sidebar-bottom"><span class="dot"></span><div><strong>On-device storage</strong><small>No third-party servers</small></div></div>
 </aside>
 <main>
-  <header class="top"><div><div class="eyebrow">PERSONAL DASHBOARD</div><h1>Your connections</h1><p id="subtitle">Connect your Instagram account to begin.</p></div><button id="scan" class="primary">↻ &nbsp; Scan Instagram</button></header>
+  <header class="top"><div><div class="eyebrow">PERSONAL DASHBOARD</div><h1>Your connections</h1><p id="subtitle">Connect your Instagram account to begin.</p></div><div class="header-actions"><button id="unfollowAll" class="danger-btn" hidden>Unfollow all</button><button id="scan" class="primary">↻ &nbsp; Scan Instagram</button></div></header>
   <section class="setup" aria-labelledby="accountTitle">
     <div class="account-line"><div class="account-title"><h2 id="accountTitle">Your Instagram account</h2><small>Log in on Instagram first. Only your own account is supported.</small></div>
       <label class="handle"><span>@</span><input id="owner" autocomplete="off" maxlength="31" placeholder="your_username" aria-label="Your Instagram username"></label>
@@ -54,6 +54,12 @@
     <div class="progress-head"><div><strong id="progress-stage">Opening Instagram…</strong><div id="progress-message" class="progress-message">Waiting for the list to open.</div></div><div id="progress-number" class="progress-number">0 / —</div></div>
     <progress id="progress-bar" max="1" aria-label="Collected accounts"></progress>
     <div class="progress-foot"><span id="progress-elapsed">00:00 elapsed</span><span id="progress-percent"></span></div>
+  </section>
+  <section id="bulk-progress" class="scan-progress" aria-label="Bulk unfollow progress" hidden>
+    <div class="progress-head"><div><strong id="bulk-stage">Unfollowing accounts</strong><div id="bulk-message" class="progress-message" role="status"></div></div><div id="bulk-number" class="progress-number">0 / 0</div></div>
+    <progress id="bulk-bar" max="1" aria-label="Accounts processed"></progress>
+    <div class="progress-foot"><span id="bulk-summary"></span><button id="stopBulk" class="secondary-btn">Stop after current</button></div>
+    <details id="bulk-skipped" hidden><summary id="bulk-skipped-label">Skipped accounts</summary><pre class="diagnostic-names" id="bulk-skipped-names"></pre></details>
   </section>
   <section id="coverage" class="status" hidden role="status"><div><strong>Using collected accounts</strong><div id="coverage-counts"></div><small id="coverage-warning"></small></div></section>
   <div class="metrics" aria-label="Relationship counts">

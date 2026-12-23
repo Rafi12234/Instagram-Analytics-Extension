@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Followback — Private Instagram Analytics",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "Compare your own Instagram relationship lists and track lost follow-backs privately.",
   "minimum_chrome_version": "109",
   "permissions": ["storage", "scripting"],

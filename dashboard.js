@@ -49,6 +49,10 @@ function updateControls(){
   if(state.owner) {$('owner').value=state.owner;$('owner').disabled=true;}
   $('backup').disabled=busy||!activeSnapshot(state);
   $('compareDiagnostic').disabled=busy||!diagnostic;
+  const count=categories(state).nonFollowers.length;
+  $('unfollowAll').hidden=view!=='nonFollowers'||!activeSnapshot(state);
+  $('unfollowAll').disabled=busy||count===0;
+  $('unfollowAll').textContent='Unfollow all ('+count.toLocaleString()+')';
 }
 function render(){
   const all=categories(state), snapshot=activeSnapshot(state), partial=state.partialSnapshot;
@@ -102,9 +106,6 @@ function render(){
     else meta.textContent=view==='nonFollowers'?(incompleteFollowers?'Not found in scanned followers':'Does not follow you back'):(partial?'In collected list':'In latest snapshot');
     info.append(meta);row.append(avatar,info);
     const link=document.createElement('a');link.href=profile(item.username);link.target='_blank';link.rel='noopener noreferrer';link.className='profile-link';link.textContent='View profile ↗';row.append(link);
-    if(['nonFollowers','lost'].includes(view)){
-      const btn=document.createElement('button');btn.className='unfollow';btn.textContent=incompleteFollowers||item.provisional?'Review & unfollow':'Unfollow';btn.disabled=!!task;btn.setAttribute('aria-label','Unfollow @'+item.username);btn.addEventListener('click',()=>runUnfollow(item.username));row.append(btn);
-    }
     $('list').append(row);
   }
   $('pagination').hidden=pages<=1;
@@ -159,8 +160,8 @@ async function allowInstagram(){
 }
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function checkTask(current){if(current.cancelled||task!==current) throw Error('Operation cancelled. No incomplete data saved.');}
-async function openTab(current,url){
-  const tab=await chrome.tabs.create({url,active:true});
+async function openTab(current,url,active=true){
+  const tab=await chrome.tabs.create({url,active});
   current.tab=tab.id;
   checkTask(current);
   return tab.id;
@@ -193,6 +194,7 @@ async function runScan(){
   let owner,counts;
   try {owner=getOwner();counts={followers:expected('expectedFollowers'),following:expected('expectedFollowing')};}
   catch(error){showStatus(error.message,'error');return;}
+  $('bulk-progress').hidden=true;
   const current={type:'scan',cancelled:false,tab:null,id:crypto.randomUUID(),kind:'followers'};task=current;render();$('scan-progress').hidden=true;
   try{
     if(!await allowInstagram())throw Error('Instagram site access is required to scan. You can still import a JSON export.');
@@ -230,31 +232,100 @@ async function runScan(){
   }
   finally{await finish(current,!current.cancelled&&$('status').classList.contains('error'));}
 }
-async function runUnfollow(target){
-  if(task||!categories(state).nonFollowers.some(x=>x.username===target))return;
-  const row=categories(state).lost.find(x=>x.username===target);
-  if((scanCoverage(state,'followers')?.complete===false||row?.provisional)&&!confirm('@'+target+' was not found in the collected followers list. This does not prove they unfollowed you. Unfollow this account anyway?'))return;
-  // One explicit individual click; no queues, bulk actions or automatic retries.
-  const current={type:'unfollow',cancelled:false,tab:null};task=current;render();$('scan-progress').hidden=true;
-  let keep=false;
+function renderBulk(current,message,finished=false){
+  $('bulk-progress').hidden=false;
+  $('bulk-stage').textContent=finished?'Bulk unfollow finished':current.stopRequested?'Stopping after current account…':'Bulk unfollow in progress';
+  $('bulk-message').textContent=message;
+  $('bulk-number').textContent=current.processed.toLocaleString()+' / '+current.total.toLocaleString();
+  $('bulk-bar').max=Math.max(1,current.total);
+  $('bulk-bar').value=current.processed;
+  $('bulk-summary').textContent=current.unfollowed.toLocaleString()+' unfollowed · '+current.already.toLocaleString()+' already not following · '+current.skipped.toLocaleString()+' skipped · '+(current.total-current.processed).toLocaleString()+' remaining';
+  $('bulk-skipped').hidden=current.skippedDetails.length===0;
+  $('bulk-skipped-label').textContent='Skipped accounts ('+current.skippedDetails.length.toLocaleString()+')';
+  $('bulk-skipped-names').textContent=current.skippedDetails.join('\n');
+  $('stopBulk').hidden=finished;
+  $('stopBulk').disabled=finished||current.stopRequested;
+}
+async function runBulkUnfollow(){
+  if(task||view!=='nonFollowers')return;
+  // Snapshot the entire list, independent of search or pagination.
+  const targets=categories(state).nonFollowers.map(x=>x.username);
+  if(!targets.length)return;
+  const owner=state.owner, snapshotAt=activeSnapshot(state)?.at, coverage=scanCoverage(state,'followers');
+  const warning=coverage?.complete===false?
+    '\n\nYour follower scan is incomplete ('+coverage.collected.toLocaleString()+' / '+coverage.expected.toLocaleString()+'). Some of these accounts may actually follow you. The extension skips profiles that visibly say Follows you, but not all profiles expose that label.':
+    '\n\nThis uses your last saved scan; relationships may have changed since then.';
+  if(!confirm('Unfollow all '+targets.length.toLocaleString()+' accounts listed as not following back from @'+owner+'? This includes every page and ignores the search filter.'+warning+'\n\nAccounts are processed one at a time. Instagram may restrict this activity. The operation stops at the first block or unverified action, and you can stop after the current account. Continue?'))return;
+  const current={type:'bulk',cancelled:false,stopRequested:false,tab:null,total:targets.length,processed:0,unfollowed:0,already:0,skipped:0,skippedDetails:[]};task=current;render();$('scan-progress').hidden=true;
+  let keep=false, status='success', message='Preparing Instagram…';
+  renderBulk(current,message);showStatus('Bulk unfollow started. Keep this dashboard open.');
   try{
-    if(!await allowInstagram()) throw Error('Instagram site access is required for unfollow.');
-    showStatus('Opening Instagram to unfollow @'+target+'…');
-    await openTab(current,profile(state.owner));
-    const verified=await execute(current,state.owner,'verifyOwner',{});
-    if(!verified.ok)throw Error(verified.message);
-    await chrome.tabs.update(current.tab,{url:profile(target)});
-    await delay(900);
-    const result=await execute(current,state.owner,'unfollowProfile',{target});
-    if(result.ok){
-      await save(recordUnfollow(state,target,new Date().toISOString()));
-      showStatus('Instagram confirmed you unfollowed @'+target+'.','success');
-    }else{
-      keep=!!result.manual;
-      showStatus(result.message,'error');
-    }
-  }catch(error){showStatus(error.message,'error');}
-  finally{await finish(current,keep);}
+    if(!await allowInstagram())throw Error('Instagram site access is required.');
+    // Refuse stale or concurrent operations. A shared web lock prevents
+    // two dashboard instances from starting competing bulk queues.
+    const run=async()=>{
+      const stored=(await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY];
+      if(!stored||stored.owner!==owner||activeSnapshot(stored)?.at!==snapshotAt)throw Error('The saved scan changed. Review the list and start again.');
+      state=stored;
+      if(current.stopRequested)return;
+      await openTab(current,profile(owner),false);
+      const verified=await execute(current,owner,'verifyOwner',{});
+      if(!verified.ok)throw Error(verified.message||'Could not verify your Instagram account.');
+      for(const target of targets){
+        if(current.stopRequested)break;
+        // Recheck stored state before each action, so a concurrent edit or
+        // newly recorded relationship cannot silently become a bulk target.
+        const fresh=(await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY];
+        if(!fresh||fresh.owner!==owner||activeSnapshot(fresh)?.at!==snapshotAt)throw Error('The saved scan changed during the operation. Review it before starting again.');
+        state=fresh;
+        if(!categories(state).nonFollowers.some(x=>x.username===target)){
+          current.skipped++;current.processed++;current.skippedDetails.push('@'+target+' — no longer in the target list');renderBulk(current,'Skipped @'+target+' because it is no longer in the target list.');continue;
+        }
+        renderBulk(current,'Checking @'+target+'…');
+        await chrome.tabs.update(current.tab,{url:profile(target)});
+        await delay(900);
+        if(current.stopRequested)break;
+        // Do not cancel the in-flight result: record a confirmed change
+        // before stopping. No parallel actions or retries.
+        const result=await execute(current,owner,'unfollowProfile',{target,bulk:true});
+        if(result.ok){
+          const after=(await chrome.storage.local.get(STORAGE_KEY))[STORAGE_KEY];
+          if(!after||after.owner!==owner||activeSnapshot(after)?.at!==snapshotAt)throw Error('Instagram changed @'+target+' but the local scan was replaced during the action. Rescan before continuing.');
+          state=after;
+          if(activeSnapshot(state).following.some(r=>r.username===target))await save(recordUnfollow(state,target,new Date().toISOString(),result.alreadyAbsent===true));
+          if(result.alreadyAbsent)current.already++;else current.unfollowed++;
+          current.processed++;
+          renderBulk(current,result.alreadyAbsent?'@'+target+' was already not followed.':'Instagram confirmed unfollow of @'+target+'.');
+        }else if(result.skip===true){
+          current.skipped++;current.processed++;current.skippedDetails.push('@'+target+' — '+result.message);
+          renderBulk(current,'Skipped @'+target+': '+result.message);
+        }else{
+          // Preserve the page for inspection. Never retry or continue past
+          // a warning, restriction, or ambiguous action.
+          keep=true;
+          throw Error('@'+target+': '+(result.message||'Instagram did not confirm the action.'));
+        }
+      }
+    };
+    const locks=globalThis.navigator?.locks;
+    if(locks?.request){
+      await locks.request('followback-bulk-unfollow',{ifAvailable:true},async lock=>{
+        if(!lock)throw Error('A bulk operation is already running in another dashboard.');
+        await run();
+      });
+    }else await run();
+    message=current.stopRequested?'Stopped at your request. Confirmed changes were saved.':'Finished processing the selected list.';
+  }catch(error){
+    status='error';message='Stopped: '+error.message;
+    // Keep the profile available for inspection when an action may have
+    // failed or Instagram restricted account activity.
+    keep=keep||current.tab!=null;
+  }finally{
+    renderBulk(current,message,true);
+    showStatus(message+' '+current.unfollowed.toLocaleString()+' unfollowed, '+(current.total-current.processed).toLocaleString()+' remaining.',status);
+    if(keep&&current.tab!=null){try{await chrome.tabs.update(current.tab,{active:true});}catch{}}
+    await finish(current,keep);
+  }
 }
 async function importSnapshot(){
   if(task)return;
@@ -295,6 +366,12 @@ async function runDiagnosticComparison(){
 }
 $('compareDiagnostic').addEventListener('click',runDiagnosticComparison);
 $('scan').addEventListener('click',runScan);
+$('unfollowAll').addEventListener('click',runBulkUnfollow);
+$('stopBulk').addEventListener('click',()=>{
+  if(task?.type!=='bulk'||task.stopRequested)return;
+  task.stopRequested=true;
+  renderBulk(task,'Stopping after the current account is checked. Confirmed changes will be saved.');
+});
 $('import').addEventListener('click',importSnapshot);
 $('openInstagram').addEventListener('click',()=>chrome.tabs.create({url:username($('owner').value)?profile(username($('owner').value)):'https://www.instagram.com/'}));
 $('cancel').addEventListener('click',async()=>{if(task?.type==='scan'){task.cancelled=true;await closeTab(task);showStatus('Cancelling scan…');}});
@@ -309,7 +386,7 @@ $('backup').addEventListener('click',()=>{
 });
 $('reset').addEventListener('click',async()=>{
   if(task||!confirm('Permanently clear your account, snapshots and history from this browser?'))return;
-  await chrome.storage.local.remove([STORAGE_KEY,DIAGNOSTIC_KEY]);diagnostic=null;renderDiagnostic();$('scan-progress').hidden=true;state=emptyState();$('owner').value='';$('expectedFollowers').value='';$('expectedFollowing').value='';render();showStatus('Local data cleared.','success');
+  await chrome.storage.local.remove([STORAGE_KEY,DIAGNOSTIC_KEY]);diagnostic=null;renderDiagnostic();$('scan-progress').hidden=true;state=emptyState();$('bulk-progress').hidden=true;$('owner').value='';$('expectedFollowers').value='';$('expectedFollowing').value='';render();showStatus('Local data cleared.','success');
 });
 // Update any other dashboard instance when storage changes, and do not allow
 // a dashboard to cache stale state from another instance.

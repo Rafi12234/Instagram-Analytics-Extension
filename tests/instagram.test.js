@@ -34,15 +34,16 @@ class Element {
   click(){this.onClick?.();}
 }
 const el=(tag,attrs,text,...children)=>{let e=new Element(tag,attrs,text);e.append(...children);return e;};
-function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,displayNames=false,virtualCount=0,reportedCount=null,reverseRecovery=false,staticMismatch=false,blueRow=false,extraSuggestion=false,activeUsername=null,blueFrom=null,targetProfile=false,linkless=false}={}){
+function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,displayNames=false,virtualCount=0,reportedCount=null,reverseRecovery=false,staticMismatch=false,blueRow=false,extraSuggestion=false,activeUsername=null,blueFrom=null,targetProfile=false,targetAction='Following',followsYou=false,linkless=false}={}){
   const body=el('body'),doc=el('document',{},'',body);
   doc.body=body;doc.createElement=tag=>el(tag);doc.scrollingElement=body;
   const profile=el(modern?'article':'main'),controls=el(modern?'section':'header');
   body.append(profile);profile.append(controls);
   if(activeUsername)body.append(el('nav',{},'',el('a',{href:'/'+activeUsername+'/'},'Profile')));
   if(targetProfile){
-    const action=el('button',{},'Following');
+    const action=el('button',{},targetAction);
     controls.append(el('h2',{},'bob'),action);
+    if(followsYou)controls.append(el('span',{},'Follows you'));
     action.onClick=()=>{
       const confirmation=el('section',{role:'dialog'},'Unfollow @bob?',el('button',{},'Unfollow'));
       body.append(confirmation);
@@ -228,4 +229,20 @@ test('scanner traverses entire list even if header count is crossed early',()=>w
 test('four missing accounts do not prevent an otherwise finished 2,349-account scan',()=>withDom({modern:true,kind:'followers',virtualCount:2349,reportedCount:2353},async()=>{
   const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
   assert.equal(result.ok,true,result.message);assert.equal(result.total,2349);assert.equal(result.expected,2353);assert.equal(result.complete,false);assert.equal(result.diagnostic.endVerified,true);
+}));
+
+test('bulk action protects a profile with visible Follows you evidence',()=>withDom({modern:true,targetProfile:true,followsYou:true},async()=>{
+  const result=await instagramPage('unfollowProfile',{owner:'myaccount',target:'bob',bulk:true});
+  assert.equal(result.ok,false);assert.equal(result.skip,true);
+  assert.equal(document.querySelector('button').textContent,'Following');
+}));
+test('bulk action reconciles an already-unfollowed account without clicking Follow',()=>withDom({modern:true,targetProfile:true,targetAction:'Follow'},async()=>{
+  const result=await instagramPage('unfollowProfile',{owner:'myaccount',target:'bob',bulk:true});
+  assert.equal(result.ok,true);assert.equal(result.alreadyAbsent,true);
+  assert.equal(document.querySelector('button').textContent,'Follow');
+}));
+test('bulk action leaves pending follow requests untouched',()=>withDom({modern:true,targetProfile:true,targetAction:'Requested'},async()=>{
+  const result=await instagramPage('unfollowProfile',{owner:'myaccount',target:'bob',bulk:true});
+  assert.equal(result.ok,false);assert.equal(result.skip,true);
+  assert.equal(document.querySelector('button').textContent,'Requested');
 }));

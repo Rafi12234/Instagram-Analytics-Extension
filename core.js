@@ -127,11 +127,11 @@ export function categories(state) {
     fans:s.followers.filter(x=>!g.has(x.username)), followers:s.followers, following:s.following, history:state.history
   };
 }
-export function recordUnfollow(state, target, at) {
+export function recordUnfollow(state, target, at, alreadyAbsent=false) {
   const name=username(target);
   if (!activeSnapshot(state) || !name || !activeSnapshot(state).following.some(x=>x.username===name)) throw new Error('Account not in your last following list.');
   const remove=s=>s?{...s,following:s.following.filter(x=>x.username!==name)}:null;
-  return {...state, snapshot:remove(state.snapshot),partialSnapshot:remove(state.partialSnapshot), actions:[{username:name,at,type:'unfollow'},...state.actions], history:[{username:name,at,type:'unfollow_confirmed'},...state.history]};
+  return {...state, snapshot:remove(state.snapshot),partialSnapshot:remove(state.partialSnapshot), actions:alreadyAbsent?state.actions:[{username:name,at,type:'unfollow'},...state.actions], history:[{username:name,at,type:alreadyAbsent?'following_removed':'unfollow_confirmed'},...state.history]};
 }
 // Meta's JSON export: followers_1.json, followers_2.json, following.json.
 export function parseExportFiles(files) {

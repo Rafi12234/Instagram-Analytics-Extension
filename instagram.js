@@ -500,16 +500,28 @@ export async function instagramPage(command, args = {}) {
           if(choices.length===1){
             const control=choices[0];
             const state=labels(control).find(l=>['following','follow','follow back','requested'].includes(l));
-            return {control,state};
+            // Positive incoming-follow evidence is used only to protect a
+            // candidate. Absence of this label is not proof of non-following.
+            const followsYou=all(root,'span,div,[aria-label]').some(e=>labels(e).includes('follows you'));
+            return {control,state,followsYou};
           }
         }
         return null;
       };
       const initial=await wait(profileAction,20000,'Could not safely identify the actual profile action for @'+target+'.');
+      if(args.bulk===true){
+        if(['follow','follow back'].includes(initial.state))return {ok:true,alreadyAbsent:true};
+        if(initial.followsYou)return {ok:false,skip:true,message:'The profile visibly indicates this account follows you. No unfollow performed.'};
+        if(initial.state==='requested')return {ok:false,skip:true,message:'This account has a pending follow request, not an active Following relationship.'};
+      }
       if(initial.state!=='following'){
         return {ok:false,manual:true,message:'The actual profile does not show Following. No unfollow was performed. Refresh your relationship snapshot.'};
       }
       targetPage();
+      // Recheck the exact target and action just before the click.
+      const latestAction=profileAction();
+      if(!latestAction||latestAction.state!=='following'||latestAction.control!==initial.control)return {ok:false,manual:true,message:'The profile action changed before unfollowing. Review the account and rescan.'};
+      if(args.bulk===true&&latestAction.followsYou)return {ok:false,skip:true,message:'The profile visibly indicates this account follows you. No unfollow performed.'};
       const before=new Set(dialogs());
       initial.control.click();
       const end=Date.now()+15000;
