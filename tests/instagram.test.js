@@ -34,7 +34,7 @@ class Element {
   click(){this.onClick?.();}
 }
 const el=(tag,attrs,text,...children)=>{let e=new Element(tag,attrs,text);e.append(...children);return e;};
-function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,displayNames=false,virtualCount=0,reverseRecovery=false,staticMismatch=false,blueRow=false,extraSuggestion=false,activeUsername=null,blueFrom=null,targetProfile=false,linkless=false}={}){
+function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,displayNames=false,virtualCount=0,reportedCount=null,reverseRecovery=false,staticMismatch=false,blueRow=false,extraSuggestion=false,activeUsername=null,blueFrom=null,targetProfile=false,linkless=false}={}){
   const body=el('body'),doc=el('document',{},'',body);
   doc.body=body;doc.createElement=tag=>el(tag);doc.scrollingElement=body;
   const profile=el(modern?'article':'main'),controls=el(modern?'section':'header');
@@ -55,6 +55,7 @@ function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,d
   if(extraSuggestion)handles.push('suggested_account');
   if(virtualCount)count=virtualCount;
   if(reverseRecovery||staticMismatch)count=3;
+  if(reportedCount!==null)count=reportedCount;
   const link=modern?el('div',{role:'button'},'',el('span',{},String(count)),el('span',{},kind)):el('a',{href:'/myaccount/'+kind+'/'},'',el('span',{title:String(count)},String(count)),el('span',{},kind));
   controls.append(link);
   link.onClick=()=>{
@@ -83,7 +84,7 @@ function fixture({modern=false,own=true,count=2,kind='followers',delayed=false,d
     }
     for(const name of handles){
       const row=el('div',{},'',...(linkless&&name==='bob'?[el('img',{alt:name+"'s profile picture"}),el('span',{},name)]:[el('a',{href:(displayNames?'https://instagram.com/_u/':'/')+name+'/'},'',el('span',{},displayNames?'Different display name':name))]),el('button',{},(blueRow&&name==='bob'||name==='suggested_account')?'Follow':'Following'));
-      if(delayed&&name==='bob')doc.addDelayedRow=()=>{if(!dialog.contains(row))dialog.append(row);};else if(name==='suggested_account')dialog.append(el('section',{},'',el('h3',{},'Suggested for you'),row));else dialog.append(row);
+      if(delayed&&name==='bob'){dialog.setAttribute('aria-busy','true');doc.addDelayedRow=()=>{if(!dialog.contains(row)){dialog.append(row);dialog.removeAttribute('aria-busy');}};}else if(name==='suggested_account')dialog.append(el('section',{},'',el('h3',{},'Suggested for you'),row));else dialog.append(row);
       row.querySelector('button').onClick=()=>{
         const confirm=el('div',{role:'dialog'},'Unfollow @'+name+'?',el('button',{},'Unfollow'));
         body.append(confirm);
@@ -164,10 +165,13 @@ test('bottom verification pass recovers accounts missed on the first forward pas
   assert.equal(result.ok,true,result.message);assert.deepEqual(result.items.map(x=>x.username),['alice','bob','carl']);
   assert.ok(document.progressMessages.some(m=>m.phase==='verifying'||m.phase==='complete'));
 }));
-test('a genuinely short visible list is reported as incomplete, never a valid snapshot',()=>withDom({modern:true,kind:'following',staticMismatch:true,cancelAfter:45000},async()=>{
+test('a short visible list finishes automatically after verification and returns collected accounts',()=>withDom({modern:true,kind:'following',staticMismatch:true},async()=>{
   const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
-  assert.equal(result.ok,false);assert.equal(result.cancelled,true);assert.equal(result.items,undefined);
-  assert.ok(document.progressMessages.some(m=>m.status.includes('still missing')&&m.loaded===2&&m.total===3));
+  assert.equal(result.ok,true,result.message);assert.equal(result.complete,false);
+  assert.equal(result.expected,3);assert.equal(result.total,2);
+  assert.deepEqual(result.items.map(r=>r.username),['alice','bob']);
+  assert.equal(result.diagnostic.endVerified,true);
+  assert.ok(document.progressMessages.some(m=>m.phase==='complete'&&m.loaded===2&&m.total===3));
 }));
 
 test('a blue Follow label inside the true Following list is retained as a member',()=>withDom({modern:true,kind:'following',blueRow:true},async()=>{
@@ -207,11 +211,21 @@ test('linkless relationship rows are captured when avatar alt and visible userna
   assert.deepEqual(result.items.map(x=>x.username),['alice','bob']);
 }));
 
-test('incomplete scan can save a local diagnostic without returning snapshot items',()=>withDom({modern:true,kind:'following',staticMismatch:true,diagnosticAfter:45000,cancelAfter:60000},async()=>{
+test('incomplete scan can save a local diagnostic without returning snapshot items',()=>withDom({modern:true,kind:'following',staticMismatch:true,diagnosticAfter:8000,cancelAfter:60000},async()=>{
   const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
   assert.equal(result.ok,false);assert.equal(result.items,undefined);
   assert.equal(result.diagnostic.expected,3);
   assert.deepEqual(result.diagnostic.collected,['alice','bob']);
   assert.equal(result.diagnostic.owner,'myaccount');assert.equal(result.diagnostic.kind,'following');
-  assert.equal(result.diagnostic.endVerified,true);
+  assert.equal(result.diagnostic.endVerified,false);
+}));
+
+test('scanner traverses entire list even if header count is crossed early',()=>withDom({modern:true,kind:'following',virtualCount:25,reportedCount:3},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,true,result.message);assert.equal(result.total,25);assert.equal(result.expected,3);assert.equal(result.complete,false);
+  assert.equal(result.items.at(-1).username,'acct_0024');
+}));
+test('four missing accounts do not prevent an otherwise finished 2,349-account scan',()=>withDom({modern:true,kind:'followers',virtualCount:2349,reportedCount:2353},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'followers'});
+  assert.equal(result.ok,true,result.message);assert.equal(result.total,2349);assert.equal(result.expected,2353);assert.equal(result.complete,false);assert.equal(result.diagnostic.endVerified,true);
 }));

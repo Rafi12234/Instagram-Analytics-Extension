@@ -1,4 +1,4 @@
-import {STORAGE_KEY,emptyState,username,commitSnapshot,categories,parseExportFiles,recordUnfollow,DIAGNOSTIC_KEY,validateDiagnostic,compareDiagnostic} from './core.js';
+import {STORAGE_KEY,emptyState,username,commitSnapshot,commitCollectedScan,activeSnapshot,scanCoverage,categories,parseExportFiles,recordUnfollow,DIAGNOSTIC_KEY,validateDiagnostic,compareDiagnostic} from './core.js';
 import {instagramPage} from './instagram.js';
 import {readExportInputs} from './zip.js';
 const $=id=>document.getElementById(id);
@@ -47,31 +47,46 @@ function updateControls(){
   const busy=!!task;
   for(const id of ['scan','owner','importFiles','exportAt','import','expectedFollowers','expectedFollowing','reset','backup','compareDiagnostic']) $(id).disabled=busy;
   if(state.owner) {$('owner').value=state.owner;$('owner').disabled=true;}
-  $('backup').disabled=busy||!state.snapshot;
+  $('backup').disabled=busy||!activeSnapshot(state);
   $('compareDiagnostic').disabled=busy||!diagnostic;
 }
 function render(){
-  const all=categories(state);
+  const all=categories(state), snapshot=activeSnapshot(state), partial=state.partialSnapshot;
+  const incompleteFollowers=scanCoverage(state,'followers')?.complete===false;
+  const incompleteFollowing=scanCoverage(state,'following')?.complete===false;
+  $('coverage').hidden=!partial;
+  $('nonFollowers-label').textContent=$('nav-nonFollowers-label').textContent=incompleteFollowers?'Possible non-followbacks':'Not following back';
+  $('lost-label').textContent=$('nav-lost-label').textContent=partial?'Lost / possible lost':'Lost follow-backs';
+  for(const kind of ['followers','following']){
+    const c=scanCoverage(state,kind);
+    $(kind+'-coverage').textContent=c?c.collected.toLocaleString()+' / '+c.expected.toLocaleString()+' scanned':'Current snapshot';
+  }
+  if(partial){
+    const f=partial.coverage.followers,g=partial.coverage.following;
+    $('coverage-counts').textContent='Followers: '+f.collected.toLocaleString()+' / '+f.expected.toLocaleString()+' · Following: '+g.collected.toLocaleString()+' / '+g.expected.toLocaleString()+' (Instagram counts at scan time).';
+    $('coverage-warning').textContent=(incompleteFollowers?'Some apparent non-followbacks may actually follow you. ':'')+(incompleteFollowing?'Some following accounts may not have been collected. ':'')+'Potential lost follow-backs are marked separately; confirmed history is preserved.';
+  }
   for(const key of Object.keys(all)) {
-    const count=state.snapshot?all[key].length.toLocaleString():'—';
+    const count=snapshot?all[key].length.toLocaleString():'—';
     if($('nav-'+key)) $('nav-'+key).textContent=count;
     if($('metric-'+key)) $('metric-'+key).textContent=count;
   }
-  $('subtitle').textContent=state.owner?'Tracking @'+state.owner+' · '+state.scans.length+' completed snapshot'+(state.scans.length===1?'':'s'):'Connect your Instagram account to begin.';
-  $('last-scan').textContent=state.snapshot?'Snapshot: '+date(state.snapshot.at):'No scan yet';
-  $('view-title').textContent=viewInfo[view][0];$('view-description').textContent=viewInfo[view][1];
+  $('subtitle').textContent=state.owner?'Tracking @'+state.owner+' · '+state.scans.length+' saved scan'+(state.scans.length===1?'':'s'):'Connect your Instagram account to begin.';
+  $('last-scan').textContent=snapshot?(partial?'Collected scan: ':'Snapshot: ')+date(snapshot.at):'No scan yet';
+  $('view-title').textContent=view==='nonFollowers'&&incompleteFollowers?'Possible non-followbacks':view==='lost'&&partial?'Lost / possible lost follow-backs':viewInfo[view][0];
+  $('view-description').textContent=view==='nonFollowers'&&incompleteFollowers?'Collected following accounts not found in the collected followers list. Missing followers may appear here.':view==='lost'&&partial?'Observed changes across scans. Possible losses are not confirmed unfollows.':view==='fans'&&incompleteFollowing?'Collected followers absent from the collected following list; some may already be followed.':partial&&['followers','following'].includes(view)?'Accounts collected from the visible Instagram list.':viewInfo[view][1];
   document.querySelectorAll('.nav').forEach(el=>{el.classList.toggle('active',el.dataset.view===view); if(el.dataset.view===view)el.setAttribute('aria-current','page');else el.removeAttribute('aria-current');});
   const query=$('search').value.trim().toLowerCase().replace(/^@/,'');
   const records=all[view].filter(x=>x.username.includes(query));
   const pages=Math.max(1,Math.ceil(records.length/pageSize));
   page=Math.min(page,pages-1);
-  $('result-count').textContent=state.snapshot?records.length.toLocaleString()+' matching '+(view==='history'?'events':'accounts'):'No snapshot yet';
+  $('result-count').textContent=snapshot?records.length.toLocaleString()+' matching '+(view==='history'?'events':'accounts'):'No snapshot yet';
   $('list').replaceChildren();
   if(!records.length){
     const box=document.createElement('div');box.className='empty';
     const title=document.createElement('strong');const desc=document.createElement('p');
-    title.textContent=!state.snapshot?'Start with your first snapshot':query?'No matching accounts':view==='lost'?'No lost follow-backs detected':view==='history'?'No changes recorded yet':'No accounts in this list';
-    desc.textContent=!state.snapshot?'Enter your Instagram username and scan. Your first complete scan sets the baseline.':query?'Try a different username.':view==='lost'||view==='history'?'Scan again after some time to detect changes. Your first scan cannot reveal past unfollows.':'This category is empty in your latest snapshot.';
+    title.textContent=!snapshot?'Start with your first snapshot':query?'No matching accounts':view==='lost'?'No lost follow-backs detected':view==='history'?'No changes recorded yet':'No accounts in this list';
+    desc.textContent=!snapshot?'Enter your Instagram username and scan. Your first complete scan sets the baseline.':query?'Try a different username.':view==='lost'||view==='history'?'Scan again after some time to detect changes. Your first scan cannot reveal past unfollows.':'This category is empty in your latest snapshot.';
     box.append(title,desc);$('list').append(box);
   }
   for(const item of records.slice(page*pageSize,(page+1)*pageSize)){
@@ -82,13 +97,13 @@ function render(){
     const a=document.createElement('a');a.href=profile(item.username);a.target='_blank';a.rel='noopener noreferrer';a.textContent='@'+item.username; info.append(a);
     const meta=document.createElement('small');
     if(view==='history') meta.textContent=(events[item.type]||item.type)+(item.wasMutual?' · previously mutual':'')+' · '+date(item.at);
-    else if(item.detectedAt) meta.textContent='Detected '+date(item.detectedAt);
+    else if(item.detectedAt) meta.textContent=(item.provisional?'Possible loss · observed ':'Detected ')+date(item.detectedAt);
     else if(item.followedAt) meta.textContent='Export relationship date: '+date(item.followedAt*1000);
-    else meta.textContent=view==='nonFollowers'?'Does not follow you back':'In latest snapshot';
+    else meta.textContent=view==='nonFollowers'?(incompleteFollowers?'Not found in scanned followers':'Does not follow you back'):(partial?'In collected list':'In latest snapshot');
     info.append(meta);row.append(avatar,info);
     const link=document.createElement('a');link.href=profile(item.username);link.target='_blank';link.rel='noopener noreferrer';link.className='profile-link';link.textContent='View profile ↗';row.append(link);
     if(['nonFollowers','lost'].includes(view)){
-      const btn=document.createElement('button');btn.className='unfollow';btn.textContent='Unfollow';btn.disabled=!!task;btn.setAttribute('aria-label','Unfollow @'+item.username);btn.addEventListener('click',()=>runUnfollow(item.username));row.append(btn);
+      const btn=document.createElement('button');btn.className='unfollow';btn.textContent=incompleteFollowers||item.provisional?'Review & unfollow':'Unfollow';btn.disabled=!!task;btn.setAttribute('aria-label','Unfollow @'+item.username);btn.addEventListener('click',()=>runUnfollow(item.username));row.append(btn);
     }
     $('list').append(row);
   }
@@ -101,7 +116,7 @@ function renderDiagnostic(){
   $('diagnostic-result').hidden=true;
   if(!diagnostic)return;
   const d=diagnostic, count=d.collected.length;
-  $('diagnostic-summary').textContent='@'+d.owner+' · '+d.kind+' · '+date(d.at)+' · '+count.toLocaleString()+' / '+d.expected.toLocaleString()+' collected ('+(d.expected-count).toLocaleString()+' count difference). '+(d.endVerified?'Visible end reached after rechecking.':'Saved during waiting: the list may still have been loading.');
+  $('diagnostic-summary').textContent='@'+d.owner+' · '+d.kind+' · '+date(d.at)+' · '+count.toLocaleString()+' / '+d.expected.toLocaleString()+' collected ('+Math.abs(d.expected-count).toLocaleString()+' count difference). '+(d.endVerified?'Visible end reached after rechecking.':'Saved during waiting: the list may still have been loading.');
   $('diagnostic-candidates').textContent=d.unverified.length+' candidate profile link(s) lacked sufficient row evidence. '+d.buttonConflicts+' inconsistent Following button label(s). No incomplete data was used for history.';
 }
 async function saveDiagnostic(raw){
@@ -186,7 +201,7 @@ async function runScan(){
     updateProgress({kind:'followers'});
     await openTab(current,profile(owner));
     const followers=await execute(current,owner,'scan',{kind:'followers',expected:counts.followers,scanId:current.id});
-    if(followers.diagnostic){await saveDiagnostic(followers.diagnostic);return;}
+    if(!followers.ok&&followers.diagnostic){await saveDiagnostic(followers.diagnostic);return;}
     if(!followers.ok){if(followers.cancelled)current.cancelled=true;throw Error(followers.message);}
     showStatus('Collected '+followers.total+' followers. Scanning following list — click Following if requested.','info',true);
     current.kind='following';updateProgress({kind:'following'});
@@ -194,22 +209,31 @@ async function runScan(){
     // Wait for the old page (and its dialog) to unload.
     await delay(900);
     const following=await execute(current,owner,'scan',{kind:'following',expected:counts.following,scanId:current.id});
-    if(following.diagnostic){await saveDiagnostic(following.diagnostic);return;}
+    if(!following.ok&&following.diagnostic){await saveDiagnostic(following.diagnostic);return;}
     if(!following.ok){if(following.cancelled)current.cancelled=true;throw Error(following.message);}
     checkTask(current);
-    const next=commitSnapshot(state,{owner,at:new Date().toISOString(),source:'scan',followers:followers.items,following:following.items});
+    const next=commitCollectedScan(state,{owner,at:new Date().toISOString(),source:'scan',followers:followers.items,following:following.items,expected:{followers:followers.expected,following:following.expected}});
     await save(next);
     $('scan-progress').hidden=true;
-    showStatus('Scan complete. '+followers.total+' followers and '+following.total+' following verified.','success');
+    const mismatch=!!next.partialSnapshot;
+    if(mismatch){
+      const details=followers.diagnostic||following.diagnostic;
+      if(details){diagnostic=validateDiagnostic(details);await chrome.storage.local.set({[DIAGNOSTIC_KEY]:diagnostic});renderDiagnostic();}
+      showStatus('Scan finished. Using '+followers.total+' collected followers and '+following.total+' collected following despite the count difference.','success');
+    }else{
+      showStatus('Scan complete. '+followers.total+' followers and '+following.total+' following verified.','success');
+    }
   }catch(error){
     if(current.cancelled)$('scan-progress').hidden=true;
-    else if(!$('scan-progress').hidden)$('progress-message').textContent='Scan stopped. No partial snapshot was saved. You can import the official relationship ZIP below.';
+    else if(!$('scan-progress').hidden)$('progress-message').textContent='Scan stopped. No new scan was saved. You can import the official relationship ZIP below.';
     showStatus(current.cancelled?'Scan cancelled. Previous snapshot preserved.':error.message+(current.tab!=null?' Your Instagram tab is left open for inspection.':''),'error');
   }
   finally{await finish(current,!current.cancelled&&$('status').classList.contains('error'));}
 }
 async function runUnfollow(target){
   if(task||!categories(state).nonFollowers.some(x=>x.username===target))return;
+  const row=categories(state).lost.find(x=>x.username===target);
+  if((scanCoverage(state,'followers')?.complete===false||row?.provisional)&&!confirm('@'+target+' was not found in the collected followers list. This does not prove they unfollowed you. Unfollow this account anyway?'))return;
   // One explicit individual click; no queues, bulk actions or automatic retries.
   const current={type:'unfollow',cancelled:false,tab:null};task=current;render();$('scan-progress').hidden=true;
   let keep=false;
@@ -279,7 +303,7 @@ document.querySelectorAll('[data-view]').forEach(btn=>btn.addEventListener('clic
 $('prev').addEventListener('click',()=>{page--;render();});
 $('next').addEventListener('click',()=>{page++;render();});
 $('backup').addEventListener('click',()=>{
-  if(!state.snapshot)return;
+  if(!activeSnapshot(state))return;
   const url=URL.createObjectURL(new Blob([JSON.stringify(state,null,2)],{type:'application/json'}));
   const a=document.createElement('a');a.href=url;a.download='followback-local-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 });

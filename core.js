@@ -37,7 +37,7 @@ export function normalizeList(list) {
   return [...byName.values()].sort((a,b)=>a.username.localeCompare(b.username));
 }
 export function emptyState() {
-  return {version:1, owner:'', snapshot:null, history:[], scans:[], actions:[]};
+  return {version:1, owner:'', snapshot:null, partialSnapshot:null, history:[], scans:[], actions:[]};
 }
 export function validateSnapshot(raw) {
   const owner = username(raw?.owner);
@@ -51,7 +51,7 @@ export function commitSnapshot(state, raw) {
   const current = validateSnapshot(raw);
   if (state.owner && state.owner !== current.owner) throw new Error('This dashboard is locked to @'+state.owner+'. Reset data before using another account.');
   const old = state.snapshot;
-  if (old && Date.parse(current.at) <= Date.parse(old.at)) throw new Error('Snapshot must be newer than your last scan.');
+  if (activeSnapshot(state) && Date.parse(current.at) <= Date.parse(activeSnapshot(state).at)) throw new Error('Snapshot must be newer than your last scan.');
   const history = [...state.history];
   if (old) {
     const before = new Map(old.followers.map(x=>[x.username,x]));
@@ -67,10 +67,41 @@ export function commitSnapshot(state, raw) {
     for (const name of oldFollowing) if (!newFollowing.has(name)) history.unshift({type:'following_removed',username:name,at:current.at,since:old.at});
     for (const name of newFollowing) if (!oldFollowing.has(name)) history.unshift({type:'following_added',username:name,at:current.at,since:old.at});
   }
-  return {...state, owner:current.owner, snapshot:current, history, scans:[{at:current.at,source:current.source,followers:current.followers.length,following:current.following.length}, ...state.scans]};
+  return {...state, owner:current.owner, snapshot:current, partialSnapshot:null, history, scans:[{at:current.at,source:current.source,followers:current.followers.length,following:current.following.length}, ...state.scans]};
+}
+// Partial scans are useful for current comparisons but never replace the
+// verified historical baseline. They are stored separately across reloads.
+export function activeSnapshot(state){return state.partialSnapshot||state.snapshot;}
+export function scanCoverage(state,kind){return state.partialSnapshot?.coverage?.[kind]||null;}
+export function commitCollectedScan(state,raw){
+  const current=validateSnapshot(raw);
+  const coverage={};
+  for(const kind of ['followers','following']){
+    const expected=raw.expected?.[kind];
+    if(!Number.isSafeInteger(expected)||expected<0)throw Error('Invalid expected '+kind+' count.');
+    const collected=current[kind].length;
+    coverage[kind]={expected,collected,complete:collected===expected};
+  }
+  if(coverage.followers.complete&&coverage.following.complete)return commitSnapshot(state,current);
+  if(state.owner&&state.owner!==current.owner)throw Error('This dashboard belongs to @'+state.owner+'.');
+  if(activeSnapshot(state)&&Date.parse(current.at)<=Date.parse(activeSnapshot(state).at))throw Error('Snapshot must be newer than your last scan.');
+  // Compare observed memberships across consecutive scans. Missing entries in
+  // incomplete lists are only potential changes, never confirmed history.
+  const prior=activeSnapshot(state), followers=new Set(current.followers.map(r=>r.username)), following=new Set(current.following.map(r=>r.username));
+  const possible=new Map();
+  for(const event of state.partialSnapshot?.possibleLost||[]){
+    if(following.has(event.username)&&!followers.has(event.username))possible.set(event.username,event);
+  }
+  if(prior){
+    const priorFollowing=new Set(prior.following.map(r=>r.username));
+    for(const r of prior.followers)if(priorFollowing.has(r.username)&&following.has(r.username)&&!followers.has(r.username)&&!possible.has(r.username))
+      possible.set(r.username,{username:r.username,at:current.at,since:prior.at});
+  }
+  return {...state,owner:current.owner,partialSnapshot:{...current,coverage,possibleLost:[...possible.values()]},
+    scans:[{at:current.at,source:'partial',followers:current.followers.length,following:current.following.length,coverage},...state.scans]};
 }
 export function categories(state) {
-  const s = state.snapshot;
+  const s = activeSnapshot(state);
   if (!s) return {nonFollowers:[], lost:[], mutual:[], fans:[], followers:[], following:[], history:[]};
   const f = new Set(s.followers.map(x=>x.username));
   const g = new Set(s.following.map(x=>x.username));
@@ -79,10 +110,18 @@ export function categories(state) {
   for (const event of state.history) {
     if (['lost','gained'].includes(event.type) && !latest.has(event.username)) latest.set(event.username,event);
   }
-  const lost = nonFollowers.filter(x=>{
+  const lost = (scanCoverage(state,'followers')?.complete===false?[]:nonFollowers).filter(x=>{
     const event=latest.get(x.username);
     return event?.type==='lost' && event.wasMutual;
   }).map(x=>({...x, detectedAt:latest.get(x.username).at, since:latest.get(x.username).since}));
+  if(state.partialSnapshot){
+    const seen=new Set(lost.map(r=>r.username)), candidates=new Map(nonFollowers.map(r=>[r.username,r]));
+    for(const event of state.partialSnapshot.possibleLost||[]){
+      if(candidates.has(event.username)&&!seen.has(event.username)){
+        lost.push({...candidates.get(event.username),detectedAt:event.at,since:event.since,provisional:true});seen.add(event.username);
+      }
+    }
+  }
   return {
     nonFollowers, lost, mutual:s.following.filter(x=>f.has(x.username)),
     fans:s.followers.filter(x=>!g.has(x.username)), followers:s.followers, following:s.following, history:state.history
@@ -90,8 +129,9 @@ export function categories(state) {
 }
 export function recordUnfollow(state, target, at) {
   const name=username(target);
-  if (!state.snapshot || !name || !state.snapshot.following.some(x=>x.username===name)) throw new Error('Account not in your last following list.');
-  return {...state, snapshot:{...state.snapshot, following:state.snapshot.following.filter(x=>x.username!==name)}, actions:[{username:name,at,type:'unfollow'},...state.actions], history:[{username:name,at,type:'unfollow_confirmed'},...state.history]};
+  if (!activeSnapshot(state) || !name || !activeSnapshot(state).following.some(x=>x.username===name)) throw new Error('Account not in your last following list.');
+  const remove=s=>s?{...s,following:s.following.filter(x=>x.username!==name)}:null;
+  return {...state, snapshot:remove(state.snapshot),partialSnapshot:remove(state.partialSnapshot), actions:[{username:name,at,type:'unfollow'},...state.actions], history:[{username:name,at,type:'unfollow_confirmed'},...state.history]};
 }
 // Meta's JSON export: followers_1.json, followers_2.json, following.json.
 export function parseExportFiles(files) {
@@ -129,9 +169,9 @@ export function parseExportFiles(files) {
 export const DIAGNOSTIC_KEY='followback-diagnostic-v1';
 export function validateDiagnostic(raw){
   const owner=username(raw?.owner),kind=raw?.kind,at=Date.parse(raw?.at),expected=raw?.expected;
-  if(!owner||!['followers','following'].includes(kind)||!Number.isFinite(at)||!Number.isSafeInteger(expected)||expected<1)throw Error('Invalid incomplete scan diagnostic.');
+  if(!owner||!['followers','following'].includes(kind)||!Number.isFinite(at)||!Number.isSafeInteger(expected)||expected<0)throw Error('Invalid incomplete scan diagnostic.');
   const collected=normalizeList(raw.collected).map(r=>r.username);
-  if(collected.length>=expected||collected.includes(owner))throw Error('Diagnostic must represent an incomplete relationship list.');
+  if(collected.length===expected||collected.includes(owner))throw Error('Diagnostic must represent an incomplete relationship list.');
   const seen=new Set(collected);
   const unverified=normalizeList(raw.unverified).map(r=>r.username).filter(n=>!seen.has(n)&&n!==owner);
   return {owner,kind,at:new Date(at).toISOString(),expected,collected,unverified,buttonConflicts:Number.isSafeInteger(raw.buttonConflicts)&&raw.buttonConflicts>=0?raw.buttonConflicts:0,endVerified:raw.endVerified===true};

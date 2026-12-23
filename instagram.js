@@ -313,7 +313,7 @@ export async function instagramPage(command, args = {}) {
         progress.max=Math.max(1,total);progress.value=total===0?1:Math.min(loaded,total);
       }
       message.textContent=status;
-      diagnostic.hidden=phase!=='waiting'||total===null||loaded>=total;
+      diagnostic.hidden=phase!=='waiting'||total===null||loaded===total;
       diagnostic.disabled=diagnostic.hidden||diagnosticRequested||cancelled;
       time.textContent=String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+' elapsed';
       // The only recipient is this extension's dashboard; no network access.
@@ -413,49 +413,50 @@ export async function instagramPage(command, args = {}) {
             assertPage();
             if(!isListOpen(d,owner,kind)) throw Error('The relationship list was closed or navigated away. Scan cancelled.');
             collect();
-            if(found.size>total) throw Error('The list exceeded the profile count. No snapshot saved.');
-            if(found.size!==lastCount){lastCount=found.size;lastProgress=Date.now();}
+            if(found.size!==lastCount){lastCount=found.size;lastProgress=Date.now();bottomSince=null;}
             const waiting=Date.now()-lastProgress>=12000;
             if(!scroller||!scroller.isConnected||!visible(scroller)||scroller.scrollHeight<=scroller.clientHeight+5||(waiting&&Date.now()-lastScrollCheck>5000)){
               scroller=scrollBox(d);lastScrollCheck=Date.now();
             }
             const position=scroller?.scrollTop||0, max=scroller?Math.max(0,scroller.scrollHeight-scroller.clientHeight):0;
-            const atBottom=!!scroller&&position>=max-1;
-            if(atBottom&&sweep==='forward'&&found.size<total)bottomSince??=Date.now();else bottomSince=null;
-            if(atBottom&&waiting&&!verifiedAgain&&bottomSince!==null&&Date.now()-bottomSince>=5000){
-              sweep='reverse';verifiedAgain=true;bottomSince=null;
-            }
+            // A short unscrollable list also has a visible end. Do not mistake
+            // a still-loading list or an empty extraction for a completed scan.
+            const loading=d.getAttribute('aria-busy')==='true'||all(d,'[aria-busy="true"],[role="progressbar"],[aria-label="Loading"],[aria-label="Loading…"],[aria-label="Loading..."]').length>0;
+            const atBottom=(!scroller||position>=max-1)&&!loading&&(found.size>0||total===0);
+            const mismatch=found.size!==total;
             if(sweep==='reverse'&&position<=1)sweep='forward';
-            const finalBottom=verifiedAgain&&sweep==='forward'&&atBottom&&waiting&&bottomSince!==null&&Date.now()-bottomSince>=5000;
+            if(atBottom&&sweep==='forward')bottomSince??=Date.now();else bottomSince=null;
+            // Always traverse to the end, even if the count already matches.
+            // If the count differs, revisit the entire visible list once.
+            if(mismatch&&atBottom&&waiting&&!verifiedAgain&&bottomSince!==null&&Date.now()-bottomSince>=5000){
+              sweep=scroller?'reverse':'forward';verifiedAgain=true;bottomSince=null;
+            }
+            const settled=atBottom&&sweep==='forward'&&bottomSince!==null&&Date.now()-bottomSince>=5000;
+            const finalBottom=settled&&(!mismatch||(verifiedAgain&&waiting));
             let status='Collecting '+kind+'…',phase='scanning';
             if(sweep==='reverse'||verifiedAgain&&!atBottom){
               status='Verifying list again to recover any skipped accounts…';phase='verifying';
-            }else if(finalBottom){
-              const missing=total-found.size;
-              status='Reached the visible end after verification. '+missing.toLocaleString()+' accounts are still missing. '+(conflicts.size?'Instagram displayed '+conflicts.size.toLocaleString()+' inconsistent button labels (included as list members). ':'')+'Use a complete official Instagram ZIP/JSON export if unchanged.';phase='waiting';
+            }else if(atBottom){
+              status=mismatch?'Reached visible end. Checking for more accounts before using the collected list…':'Reached visible end. Checking that the list is stable…';phase='waiting';
             }else if(waiting){
-              status='Waiting for Instagram to load more. '+(conflicts.size?conflicts.size.toLocaleString()+' inconsistent button labels were included. Import the official ZIP if the list remains short.':'You may scroll the list manually, or cancel.');phase='waiting';
+              status=loading?'Instagram is still loading the list. Waiting…':'Waiting for Instagram to load more. You may scroll manually or cancel.';phase='waiting';
             }
-            if(conflicts.size&&phase!=='waiting')status+=' '+conflicts.size.toLocaleString()+' stale or inconsistent button labels detected; list members retained.';
-            if(Date.now()-lastMessage>=800||found.size===total||lastMessage===0){
+            if(conflicts.size)status+=' '+conflicts.size.toLocaleString()+' inconsistent button labels detected; list members retained.';
+            if(Date.now()-lastMessage>=800||finalBottom||lastMessage===0){
               panel.update(found.size,total,status,phase);lastMessage=Date.now();
             }
-            if(panel.diagnosticRequested&&found.size<total) {
-              return {ok:false,diagnostic:{owner,kind,expected:total,at:new Date().toISOString(),
-                collected:[...found.keys()],unverified:[...unverified].filter(n=>!found.has(n)&&n!==owner),buttonConflicts:conflicts.size,
-                endVerified:finalBottom},message:'Incomplete scan saved for diagnosis only. No snapshot changed.'};
-            }
-            if(found.size===total) {
-              // A full list must agree with the displayed count and remain stable.
-              await sleep(750);
-              if(panel.cancelled)return {ok:false,cancelled:true,message:'Scan cancelled. Previous snapshot preserved.'};
-              assertPage();
-              if(!isListOpen(d,owner,kind))throw Error('The relationship list was closed before verification.');
+            const diagnostic=()=>({owner,kind,expected:total,at:new Date().toISOString(),
+              collected:[...found.keys()],unverified:[...unverified].filter(n=>!found.has(n)&&n!==owner),buttonConflicts:conflicts.size,endVerified:finalBottom});
+            if(finalBottom){
+              // A final DOM pass catches updates that arrived during settling.
+              const before=found.size;
               collect(d,true);
-              if(found.size!==total) {lastProgress=Date.now();continue;}
-              if(total===0 && rows(d,null,kind).size) throw Error('Unexpected entries were found in the empty list.');
-              panel.update(found.size,total,'List count matched.'+(conflicts.size?' '+conflicts.size.toLocaleString()+' inconsistent button labels ignored.':''),'complete');
-              return {ok:true,items:[...found.values()],total};
+              if(found.size!==before){bottomSince=null;continue;}
+              panel.update(found.size,total,mismatch?'Visible list scanned. Using '+found.size.toLocaleString()+' collected accounts (count mismatch).':'Visible list scanned; count matched.','complete');
+              return {ok:true,items:[...found.values()],total:found.size,expected:total,complete:!mismatch,...(mismatch?{diagnostic:diagnostic()}:{})};
+            }
+            if(panel.diagnosticRequested&&mismatch) {
+              return {ok:false,diagnostic:diagnostic(),message:'Incomplete scan saved for diagnosis only. No snapshot changed.'};
             }
             let moved=false;
             if(scroller){

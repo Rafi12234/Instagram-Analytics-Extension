@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emptyState,commitSnapshot,categories,parseExportFiles,recordUnfollow,username,profileUsername,normalizeList,validateDiagnostic,compareDiagnostic} from '../core.js';
+import {emptyState,commitSnapshot,categories,parseExportFiles,recordUnfollow,username,profileUsername,normalizeList,validateDiagnostic,compareDiagnostic,commitCollectedScan,activeSnapshot,scanCoverage} from '../core.js';
 const at=(day)=>'2026-12-'+String(day).padStart(2,'0')+'T12:00:00.000Z';
 const snap=(day,followers,following,owner='myaccount')=>({owner,at:at(day),source:'scan',followers,following});
 const names=rows=>rows.map(x=>x.username);
@@ -85,4 +85,40 @@ test('diagnostic rejects complete lists, wrong kind, invalid usernames and owner
   assert.throws(()=>validateDiagnostic({...diagnosticFixture,kind:'other'}));
   assert.throws(()=>validateDiagnostic({...diagnosticFixture,collected:['not valid']}));
   assert.throws(()=>compareDiagnostic(diagnosticFixture,{followers:['myaccount']}));
+});
+
+test('partial scans use only collected lists, preserve complete history, and show possible losses',()=>{
+  const baseline=commitSnapshot(emptyState(),snap(1,['alice','carl'],['alice','bob']));
+  const partial=commitCollectedScan(baseline,{...snap(2,['carl'],['alice','bob','dina']),expected:{followers:5,following:3}});
+  assert.equal(partial.snapshot,baseline.snapshot);
+  assert.deepEqual(partial.history,baseline.history);
+  assert.deepEqual(names(categories(partial).nonFollowers),['alice','bob','dina']);
+  assert.equal(categories(partial).lost[0].username,'alice');
+  assert.equal(categories(partial).lost[0].provisional,true);
+  assert.equal(scanCoverage(partial,'followers').complete,false);
+  const persisted=JSON.parse(JSON.stringify(partial));
+  assert.equal(activeSnapshot(persisted).followers.length,1);
+  const next=commitCollectedScan(persisted,{...snap(3,['alice','carl'],['alice','bob','dina']),expected:{followers:6,following:3}});
+  assert.deepEqual(categories(next).lost,[]);
+  assert.deepEqual(next.history,baseline.history);
+});
+test('first partial scan works, a verified individual unfollow updates collected data, then a full scan establishes baseline',()=>{
+  let state=commitCollectedScan(emptyState(),{...snap(1,['alice'],['alice','bob']),expected:{followers:5,following:2}});
+  assert.equal(state.snapshot,null);assert.deepEqual(names(categories(state).nonFollowers),['bob']);
+  state=recordUnfollow(state,'bob',at(2));
+  assert.deepEqual(names(categories(state).following),['alice']);
+  assert.equal(state.history[0].type,'unfollow_confirmed');
+  state=commitCollectedScan(state,{...snap(3,['alice'],['alice']),expected:{followers:1,following:1}});
+  assert.equal(state.partialSnapshot,null);assert.equal(state.snapshot.followers.length,1);
+});
+test('later verified scan compares with last complete baseline rather than inferred partial losses',()=>{
+  const baseline=commitSnapshot(emptyState(),snap(1,['alice','carl'],['alice','bob']));
+  const partial=commitCollectedScan(baseline,{...snap(2,['carl'],['alice','bob']),expected:{followers:5,following:2}});
+  const full=commitCollectedScan(partial,{...snap(3,['alice','carl'],['alice','bob']),expected:{followers:2,following:2}});
+  assert.equal(full.partialSnapshot,null);assert.deepEqual(full.history,[]);
+});
+test('overcount diagnostics and collected scans remain explicitly partial',()=>{
+  const state=commitCollectedScan(emptyState(),{...snap(1,['alice','carl'],['alice','bob']),expected:{followers:1,following:2}});
+  assert.equal(state.partialSnapshot.coverage.followers.complete,false);
+  assert.equal(validateDiagnostic({...diagnosticFixture,expected:1}).collected.length,2);
 });

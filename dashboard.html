@@ -11,8 +11,8 @@
   <div class="brand"><span class="logo" aria-hidden="true">↔</span><div>Followback<small>Instagram analytics</small></div></div>
   <div class="nav-label">RELATIONSHIPS</div>
   <nav aria-label="Relationship views">
-    <button data-view="nonFollowers" class="nav active"><span>↗</span> Not following back <b id="nav-nonFollowers">—</b></button>
-    <button data-view="lost" class="nav"><span>↙</span> Lost follow-backs <b id="nav-lost">—</b></button>
+    <button data-view="nonFollowers" class="nav active"><span>↗</span> <span id="nav-nonFollowers-label">Not following back</span> <b id="nav-nonFollowers">—</b></button>
+    <button data-view="lost" class="nav"><span>↙</span> <span id="nav-lost-label">Lost follow-backs</span> <b id="nav-lost">—</b></button>
     <button data-view="mutual" class="nav"><span>↔</span> Mutual follows <b id="nav-mutual">—</b></button>
     <button data-view="fans" class="nav"><span>♡</span> Followers you don't follow <b id="nav-fans">—</b></button>
     <button data-view="followers" class="nav"><span>◉</span> All followers <b id="nav-followers">—</b></button>
@@ -55,11 +55,12 @@
     <progress id="progress-bar" max="1" aria-label="Collected accounts"></progress>
     <div class="progress-foot"><span id="progress-elapsed">00:00 elapsed</span><span id="progress-percent"></span></div>
   </section>
+  <section id="coverage" class="status" hidden role="status"><div><strong>Using collected accounts</strong><div id="coverage-counts"></div><small id="coverage-warning"></small></div></section>
   <div class="metrics" aria-label="Relationship counts">
-    <button class="metric" data-view="followers"><span>Followers</span><strong id="metric-followers">—</strong><small>Current snapshot</small></button>
-    <button class="metric" data-view="following"><span>Following</span><strong id="metric-following">—</strong><small>Current snapshot</small></button>
-    <button class="metric attention" data-view="nonFollowers"><span>Not following back</span><strong id="metric-nonFollowers">—</strong><small>Accounts you follow</small></button>
-    <button class="metric" data-view="lost"><span>Lost follow-backs</span><strong id="metric-lost">—</strong><small>Since your first snapshot</small></button>
+    <button class="metric" data-view="followers"><span>Followers</span><strong id="metric-followers">—</strong><small id="followers-coverage">Current snapshot</small></button>
+    <button class="metric" data-view="following"><span>Following</span><strong id="metric-following">—</strong><small id="following-coverage">Current snapshot</small></button>
+    <button class="metric attention" data-view="nonFollowers"><span id="nonFollowers-label">Not following back</span><strong id="metric-nonFollowers">—</strong><small>Accounts you follow</small></button>
+    <button class="metric" data-view="lost"><span id="lost-label">Lost follow-backs</span><strong id="metric-lost">—</strong><small>Since your first snapshot</small></button>
   </div>
   <section class="list-card">
     <header class="list-header"><div><h2 id="view-title">Not following back</h2><p id="view-description">People you follow who do not currently follow you.</p></div><label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" aria-label="Search usernames" placeholder="Search usernames"></label></header>
