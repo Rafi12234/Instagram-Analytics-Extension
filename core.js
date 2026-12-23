@@ -122,3 +122,26 @@ export function parseExportFiles(files) {
   if(ordered.some((n,i)=>n!==i+1)) throw new Error('One or more numbered followers files are missing.');
   return {followers:normalizeList(groups.followers.flat()), following:normalizeList(groups.following.flat())};
 }
+
+
+// Diagnostic data is separate from relationship snapshots and never produces
+// follow/unfollow events. Comparison cannot prove what Instagram rendered.
+export const DIAGNOSTIC_KEY='followback-diagnostic-v1';
+export function validateDiagnostic(raw){
+  const owner=username(raw?.owner),kind=raw?.kind,at=Date.parse(raw?.at),expected=raw?.expected;
+  if(!owner||!['followers','following'].includes(kind)||!Number.isFinite(at)||!Number.isSafeInteger(expected)||expected<1)throw Error('Invalid incomplete scan diagnostic.');
+  const collected=normalizeList(raw.collected).map(r=>r.username);
+  if(collected.length>=expected||collected.includes(owner))throw Error('Diagnostic must represent an incomplete relationship list.');
+  const seen=new Set(collected);
+  const unverified=normalizeList(raw.unverified).map(r=>r.username).filter(n=>!seen.has(n)&&n!==owner);
+  return {owner,kind,at:new Date(at).toISOString(),expected,collected,unverified,buttonConflicts:Number.isSafeInteger(raw.buttonConflicts)&&raw.buttonConflicts>=0?raw.buttonConflicts:0,endVerified:raw.endVerified===true};
+}
+export function compareDiagnostic(raw,lists){
+  const d=validateDiagnostic(raw),exported=normalizeList(lists[d.kind]).map(r=>r.username);
+  if(exported.includes(d.owner))throw Error('The export includes your own username in the relationship list. Check the account.');
+  const scanned=new Set(d.collected),reference=new Set(exported),uncertain=new Set(d.unverified);
+  const missing=exported.filter(n=>!scanned.has(n)),scanOnly=d.collected.filter(n=>!reference.has(n));
+  const rejected=missing.filter(n=>uncertain.has(n));
+  return {exportCount:exported.length,missing,scanOnly,rejected,
+    sameSet:missing.length===0&&scanOnly.length===0};
+}

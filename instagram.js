@@ -295,10 +295,13 @@ export async function instagramPage(command, args = {}) {
     const footer=make('div',{display:'flex',alignItems:'center',justifyContent:'space-between',marginTop:'12px'});
     const cancel=make('button',{border:'1px solid #ddd8ee',color:'#6554c0',background:'#fff',font:'600 12px system-ui',padding:'7px 12px',borderRadius:'8px',cursor:'pointer'},'Cancel scan');
     cancel.type='button';
-    let cancelled=false;
+    const diagnostic=make('button',{border:'1px solid #ddd8ee',color:'#6554c0',background:'#fff',font:'600 12px system-ui',padding:'7px 12px',borderRadius:'8px',cursor:'pointer',marginTop:'8px'},'Save diagnostic');
+    diagnostic.type='button';diagnostic.hidden=true;diagnostic.disabled=true;
+    let cancelled=false,diagnosticRequested=false;
+    diagnostic.addEventListener('click',()=>{if(!diagnostic.disabled){diagnosticRequested=true;diagnostic.disabled=true;}});
     cancel.addEventListener('click',()=>{cancelled=true;cancel.disabled=true;message.textContent='Cancelling — previous snapshot will be preserved.';});
     footer.append(time,cancel);
-    box.append(title,number,progress,message,footer);root.append(box);
+    box.append(title,number,progress,message,footer,diagnostic);root.append(box);
     host.setAttribute('aria-label','Followback scan progress');host.setAttribute('role','region');
     document.body.append(host);
     const started=Date.now();
@@ -310,6 +313,8 @@ export async function instagramPage(command, args = {}) {
         progress.max=Math.max(1,total);progress.value=total===0?1:Math.min(loaded,total);
       }
       message.textContent=status;
+      diagnostic.hidden=phase!=='waiting'||total===null||loaded>=total;
+      diagnostic.disabled=diagnostic.hidden||diagnosticRequested||cancelled;
       time.textContent=String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+' elapsed';
       // The only recipient is this extension's dashboard; no network access.
       try{
@@ -317,7 +322,7 @@ export async function instagramPage(command, args = {}) {
         sent?.catch?.(()=>{});
       }catch{}
     }
-    return {get cancelled(){return cancelled;},update,remove:()=>host.remove()};
+    return {get cancelled(){return cancelled;},get diagnosticRequested(){return diagnosticRequested;},update,remove:()=>host.remove()};
   }
   async function openList(owner,kind,allowManual=true) {
     const root=await ownHeader(owner);
@@ -434,6 +439,11 @@ export async function instagramPage(command, args = {}) {
             if(conflicts.size&&phase!=='waiting')status+=' '+conflicts.size.toLocaleString()+' stale or inconsistent button labels detected; list members retained.';
             if(Date.now()-lastMessage>=800||found.size===total||lastMessage===0){
               panel.update(found.size,total,status,phase);lastMessage=Date.now();
+            }
+            if(panel.diagnosticRequested&&found.size<total) {
+              return {ok:false,diagnostic:{owner,kind,expected:total,at:new Date().toISOString(),
+                collected:[...found.keys()],unverified:[...unverified].filter(n=>!found.has(n)&&n!==owner),buttonConflicts:conflicts.size,
+                endVerified:finalBottom},message:'Incomplete scan saved for diagnosis only. No snapshot changed.'};
             }
             if(found.size===total) {
               // A full list must agree with the displayed count and remain stable.

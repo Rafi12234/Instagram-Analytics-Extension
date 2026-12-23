@@ -19,9 +19,15 @@ A Chrome Manifest V3 extension for your own Instagram account. It compares compl
 5. Scan again later to detect changes. **History** records detected additions/removals, when we observed them, and verified individual unfollows.
 6. Click **Unfollow** next to an account in either main category. The extension verifies your own active profile, then opens the exact target's actual Instagram profile and checks its Following control. When Instagram presents an unambiguous Unfollow action for that verified profile, it clicks it. If Instagram's confirmation cannot be safely identified, review and finish in the opened Instagram tab, then scan again. It only removes the account from the local list if the actual target profile displays a verified Follow/Follow Back button. No bulk unfollows, scheduled mutations or retries.
 
-## Updating to version 1.0.5
+## Updating to version 1.0.6
 
-If updating an already installed copy, overwrite the files in the same unpacked extension folder and click **Reload** on its card at `chrome://extensions/`. Reopen the dashboard; its local history remains intact. Version 1.0.5 addresses an observed Instagram UI glitch: a real account in the Following popup may show a blue **Follow** button while its actual profile shows **Following**. Scanning now uses membership in the verified list, not the unreliable popup action label. It excludes explicitly labeled suggested-account sections, captures linkless rows when avatar usernames and visible labels agree, and reports inconsistent button labels without throwing away actual list members. Individual unfollows verify the actual target profile instead of clicking stale popup buttons. The extension still has no fixed total scanning timeout, uses overlapping scrolling and a verification pass, and refuses to save an incomplete relationship snapshot. If the website doesn't expose enough accounts, import the official ZIP directly on-device instead.
+If updating an already installed copy, overwrite the files in the same unpacked extension folder and click **Reload** on its card at `chrome://extensions/`. Reopen the dashboard; its local history remains intact. Version 1.0.6 adds a local diagnostic for count mismatches. Version 1.0.5 addresses an observed Instagram UI glitch: a real account in the Following popup may show a blue **Follow** button while its actual profile shows **Following**. Scanning now uses membership in the verified list, not the unreliable popup action label. It excludes explicitly labeled suggested-account sections, captures linkless rows when avatar usernames and visible labels agree, and reports inconsistent button labels without throwing away actual list members. Individual unfollows verify the actual target profile instead of clicking stale popup buttons. The extension still has no fixed total scanning timeout, uses overlapping scrolling and a verification pass, and refuses to save an incomplete relationship snapshot. If the website doesn't expose enough accounts, import the official ZIP directly on-device instead.
+
+## Diagnose a scan that stops short
+
+If the progress popup is waiting below the expected count, let the reverse/forward verification pass finish if possible, then click **Save diagnostic**. The dashboard saves the collected usernames, expected total and unverified candidate links locally, separately from your snapshots. No false unfollow events are created.
+
+Obtain a complete, all-time official Instagram JSON export of Followers and following for the same account, as close to the scan time as possible. Select its ZIP or the relationship JSON files under Import, then click **Compare scan with export** in the diagnostic card (not Import snapshot). The report shows exact usernames absent from the scan, usernames only in the scan, and missing usernames whose links were seen but not verified. If the scan and export contain identical usernames despite the displayed count difference, this suggests a count mismatch. Otherwise differences can arise from scan extraction, Instagram's list rendering or changes between capture times; a comparison cannot prove the cause for every account. The report does not update your snapshots. Reset local data removes the saved diagnostic as well.
 
 ## If scanning fails
 
@@ -48,7 +54,7 @@ A supported fallback works without Instagram page access:
 
 ## Development
 
-`npm test` runs the pure snapshot/export logic tests using Node.js 20 or later. `npm run check` checks module syntax. An optional browser smoke test is provided: run `npm install --no-save playwright`, `npx playwright install chromium`, and `node tests/browser-smoke.cjs`. The 30 data, simulated DOM and local ZIP tests plus syntax checks passed in the development workspace; its Chromium binary was missing so the browser smoke test could not run there.
+`npm test` runs the pure snapshot/export logic tests using Node.js 20 or later. `npm run check` checks module syntax. An optional browser smoke test is provided: run `npm install --no-save playwright`, `npx playwright install chromium`, and `node tests/browser-smoke.cjs`. The test suite covers data, simulated DOM, count diagnostics and local ZIP reading. The browser smoke test uses fabricated pages, never a live Instagram account.
 
 - `manifest.json` — Chrome extension configuration
 - `background.js` — opens the dashboard

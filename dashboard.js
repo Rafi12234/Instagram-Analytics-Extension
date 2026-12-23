@@ -1,9 +1,9 @@
-import {STORAGE_KEY,emptyState,username,commitSnapshot,categories,parseExportFiles,recordUnfollow} from './core.js';
+import {STORAGE_KEY,emptyState,username,commitSnapshot,categories,parseExportFiles,recordUnfollow,DIAGNOSTIC_KEY,validateDiagnostic,compareDiagnostic} from './core.js';
 import {instagramPage} from './instagram.js';
 import {readExportInputs} from './zip.js';
 const $=id=>document.getElementById(id);
 const HOST='https://www.instagram.com/*';
-let state=emptyState(), view='nonFollowers', page=0, task=null;
+let diagnostic=null, state=emptyState(), view='nonFollowers', page=0, task=null;
 const pageSize=50;
 const viewInfo={
   nonFollowers:['Not following back','People you follow who do not currently follow you.'],
@@ -45,9 +45,10 @@ chrome.runtime.onMessage.addListener((message,sender)=>{
 });
 function updateControls(){
   const busy=!!task;
-  for(const id of ['scan','owner','importFiles','exportAt','import','expectedFollowers','expectedFollowing','reset','backup']) $(id).disabled=busy;
+  for(const id of ['scan','owner','importFiles','exportAt','import','expectedFollowers','expectedFollowing','reset','backup','compareDiagnostic']) $(id).disabled=busy;
   if(state.owner) {$('owner').value=state.owner;$('owner').disabled=true;}
   $('backup').disabled=busy||!state.snapshot;
+  $('compareDiagnostic').disabled=busy||!diagnostic;
 }
 function render(){
   const all=categories(state);
@@ -95,11 +96,29 @@ function render(){
   $('prev').disabled=page===0;$('next').disabled=page>=pages-1;$('page-number').textContent='Page '+(page+1)+' of '+pages;
   updateControls();
 }
+function renderDiagnostic(){
+  $('diagnostic').hidden=!diagnostic;
+  $('diagnostic-result').hidden=true;
+  if(!diagnostic)return;
+  const d=diagnostic, count=d.collected.length;
+  $('diagnostic-summary').textContent='@'+d.owner+' · '+d.kind+' · '+date(d.at)+' · '+count.toLocaleString()+' / '+d.expected.toLocaleString()+' collected ('+(d.expected-count).toLocaleString()+' count difference). '+(d.endVerified?'Visible end reached after rechecking.':'Saved during waiting: the list may still have been loading.');
+  $('diagnostic-candidates').textContent=d.unverified.length+' candidate profile link(s) lacked sufficient row evidence. '+d.buttonConflicts+' inconsistent Following button label(s). No incomplete data was used for history.';
+}
+async function saveDiagnostic(raw){
+  diagnostic=validateDiagnostic(raw);
+  await chrome.storage.local.set({[DIAGNOSTIC_KEY]:diagnostic});
+  renderDiagnostic();
+  $('options').open=true;
+  $('scan-progress').hidden=true;
+  showStatus('Diagnostic saved locally. '+diagnostic.collected.length+' / '+diagnostic.expected+' '+diagnostic.kind+' collected. Compare your official export to identify the discrepancy.');
+}
 async function readState(){
-  const data=await chrome.storage.local.get(STORAGE_KEY);
+  const data=await chrome.storage.local.get([STORAGE_KEY,DIAGNOSTIC_KEY]);
   const saved=data[STORAGE_KEY];
   if(saved?.version===1&&Array.isArray(saved.history)&&Array.isArray(saved.scans)&&Array.isArray(saved.actions)) state=saved;
-  render();
+  if(data[DIAGNOSTIC_KEY]){try{diagnostic=validateDiagnostic(data[DIAGNOSTIC_KEY]);}catch{}}
+  if(diagnostic&&!state.owner)$('owner').value=diagnostic.owner;
+  renderDiagnostic();render();
 }
 async function save(next){
   await chrome.storage.local.set({[STORAGE_KEY]:next});
@@ -167,6 +186,7 @@ async function runScan(){
     updateProgress({kind:'followers'});
     await openTab(current,profile(owner));
     const followers=await execute(current,owner,'scan',{kind:'followers',expected:counts.followers,scanId:current.id});
+    if(followers.diagnostic){await saveDiagnostic(followers.diagnostic);return;}
     if(!followers.ok){if(followers.cancelled)current.cancelled=true;throw Error(followers.message);}
     showStatus('Collected '+followers.total+' followers. Scanning following list — click Following if requested.','info',true);
     current.kind='following';updateProgress({kind:'following'});
@@ -174,6 +194,7 @@ async function runScan(){
     // Wait for the old page (and its dialog) to unload.
     await delay(900);
     const following=await execute(current,owner,'scan',{kind:'following',expected:counts.following,scanId:current.id});
+    if(following.diagnostic){await saveDiagnostic(following.diagnostic);return;}
     if(!following.ok){if(following.cancelled)current.cancelled=true;throw Error(following.message);}
     checkTask(current);
     const next=commitSnapshot(state,{owner,at:new Date().toISOString(),source:'scan',followers:followers.items,following:following.items});
@@ -228,6 +249,27 @@ async function importSnapshot(){
     showStatus('Imported '+lists.followers.length+' followers and '+lists.following.length+' following.','success');
   }catch(error){showStatus(error.message,'error');}finally{await finish(current);}
 }
+async function runDiagnosticComparison(){
+  if(task||!diagnostic)return;
+  const d=diagnostic;
+  try{
+    if(getOwner()!==d.owner)throw Error('Enter the same account as the diagnostic: @'+d.owner);
+    if(!confirm('Compare your own complete all-time export for @'+d.owner+'? Differences may be caused by changes between the scan and export. This will not update snapshots.'))return;
+  }catch(error){showStatus(error.message,'error');return;}
+  const current={type:'diagnostic',cancelled:false};task=current;render();$('diagnostic-result').hidden=true;
+  try{
+    const lists=parseExportFiles(await readExportInputs($('importFiles').files));
+    const r=compareDiagnostic(d,lists);
+    $('diagnostic-verdict').textContent='Export: '+r.exportCount.toLocaleString()+' · Scan: '+d.collected.length.toLocaleString()+' · Displayed/entered total: '+d.expected.toLocaleString()+'. '+(r.sameSet?'The export and scan contain identical usernames. This suggests a count mismatch, not a missed username, if the data is from the same time.':r.rejected.length?'Some missing usernames had links detected by the scanner but lacked enough row evidence. Other differences may reflect list loading, omissions, or changes between dates.':'The usernames below differ. The comparison alone cannot establish whether Instagram withheld the rows, the scanner missed them, or the account changed since the scan.');
+    for(const [id,list,label] of [['missing',r.missing,'Missing from scan'],['extra',r.scanOnly,'Only in scan'],['rejected',r.rejected,'Missing usernames whose links were seen but not verified']]){
+      $('diagnostic-'+id+'-label').textContent=label+' ('+list.length.toLocaleString()+')';
+      $('diagnostic-'+id).textContent=list.length?list.map(n=>'@'+n).join('\n'):'None';
+    }
+    $('diagnostic-result').hidden=false;
+    showStatus('Diagnostic comparison complete. Your relationship snapshot is unchanged.','success');
+  }catch(error){showStatus(error.message,'error');}finally{await finish(current);}
+}
+$('compareDiagnostic').addEventListener('click',runDiagnosticComparison);
 $('scan').addEventListener('click',runScan);
 $('import').addEventListener('click',importSnapshot);
 $('openInstagram').addEventListener('click',()=>chrome.tabs.create({url:username($('owner').value)?profile(username($('owner').value)):'https://www.instagram.com/'}));
@@ -243,7 +285,7 @@ $('backup').addEventListener('click',()=>{
 });
 $('reset').addEventListener('click',async()=>{
   if(task||!confirm('Permanently clear your account, snapshots and history from this browser?'))return;
-  await chrome.storage.local.remove(STORAGE_KEY);$('scan-progress').hidden=true;state=emptyState();$('owner').value='';$('expectedFollowers').value='';$('expectedFollowing').value='';render();showStatus('Local data cleared.','success');
+  await chrome.storage.local.remove([STORAGE_KEY,DIAGNOSTIC_KEY]);diagnostic=null;renderDiagnostic();$('scan-progress').hidden=true;state=emptyState();$('owner').value='';$('expectedFollowers').value='';$('expectedFollowing').value='';render();showStatus('Local data cleared.','success');
 });
 // Update any other dashboard instance when storage changes, and do not allow
 // a dashboard to cache stale state from another instance.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {emptyState,commitSnapshot,categories,parseExportFiles,recordUnfollow,username,profileUsername,normalizeList} from '../core.js';
+import {emptyState,commitSnapshot,categories,parseExportFiles,recordUnfollow,username,profileUsername,normalizeList,validateDiagnostic,compareDiagnostic} from '../core.js';
 const at=(day)=>'2026-12-'+String(day).padStart(2,'0')+'T12:00:00.000Z';
 const snap=(day,followers,following,owner='myaccount')=>({owner,at:at(day),source:'scan',followers,following});
 const names=rows=>rows.map(x=>x.username);
@@ -66,4 +66,23 @@ test('incomplete, duplicate and mismatched files rejected',()=>{
   assert.throws(()=>parseExportFiles([{name:'followers_2.json',data:[]},{name:'following.json',data:{relationships_following:[]}}]),/missing/);
   assert.throws(()=>parseExportFiles([{name:'followers_1.json',data:[]},{name:'followers_1.json',data:[]}]),/Duplicate/);
   assert.throws(()=>parseExportFiles([{name:'followers_1.json',data:[row('x','https://www.instagram.com/y/')]},{name:'following.json',data:[]}]),/Inconsistent/);
+});
+
+const diagnosticFixture={owner:'myaccount',kind:'followers',at:at(1),expected:6,collected:['alice','bob'],unverified:['carl','alice'],endVerified:true};
+test('diagnostic comparison identifies four missing names and which had unverified links',()=>{
+  const result=compareDiagnostic(diagnosticFixture,{followers:['alice','bob','carl','dina','eve','fred']});
+  assert.deepEqual(result.missing,['carl','dina','eve','fred']);
+  assert.deepEqual(result.rejected,['carl']);assert.deepEqual(result.scanOnly,[]);
+  assert.equal(result.sameSet,false);assert.equal(result.exportCount,6);
+});
+test('identical lists despite a four-account displayed-count mismatch',()=>{
+  const result=compareDiagnostic(diagnosticFixture,{followers:['alice','bob']});
+  assert.equal(result.sameSet,true);assert.equal(result.exportCount,2);
+  assert.deepEqual(result.missing,[]);assert.deepEqual(result.scanOnly,[]);
+});
+test('diagnostic rejects complete lists, wrong kind, invalid usernames and owner in export',()=>{
+  assert.throws(()=>validateDiagnostic({...diagnosticFixture,expected:2}));
+  assert.throws(()=>validateDiagnostic({...diagnosticFixture,kind:'other'}));
+  assert.throws(()=>validateDiagnostic({...diagnosticFixture,collected:['not valid']}));
+  assert.throws(()=>compareDiagnostic(diagnosticFixture,{followers:['myaccount']}));
 });

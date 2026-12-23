@@ -36,6 +36,19 @@
       </div>
     </details>
   </section>
+  <section id="diagnostic" class="setup" hidden>
+    <h2>Incomplete scan diagnostic</h2>
+    <p id="diagnostic-summary"></p>
+    <p id="diagnostic-candidates"></p>
+    <p>Select your complete official Instagram ZIP / JSON under Import above, from as close to the scan time as possible. Compare it without replacing your existing snapshot.</p>
+    <button id="compareDiagnostic" class="secondary-btn">Compare scan with export</button>
+    <div id="diagnostic-result" hidden>
+      <p id="diagnostic-verdict" role="status"></p>
+      <details open><summary id="diagnostic-missing-label">Missing from scan</summary><pre class="diagnostic-names" id="diagnostic-missing"></pre></details>
+      <details><summary id="diagnostic-extra-label">Only in scan</summary><pre class="diagnostic-names" id="diagnostic-extra"></pre></details>
+      <details><summary id="diagnostic-rejected-label">Seen links without sufficient row evidence</summary><pre class="diagnostic-names" id="diagnostic-rejected"></pre></details>
+    </div>
+  </section>
   <div id="status" class="status" role="status" hidden><span id="statusText"></span><button id="cancel" class="secondary-btn" hidden>Cancel scan</button></div>
   <section id="scan-progress" class="scan-progress" aria-label="Live scan progress" hidden>
     <div class="progress-head"><div><strong id="progress-stage">Opening Instagram…</strong><div id="progress-message" class="progress-message">Waiting for the list to open.</div></div><div id="progress-number" class="progress-number">0 / —</div></div>

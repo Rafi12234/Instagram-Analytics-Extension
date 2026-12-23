@@ -102,7 +102,7 @@ async function withDom(options,fn){
   globalThis.getComputedStyle=e=>({display:'block',visibility:'visible',overflowY:e.overflow||'visible'});
   globalThis.document.progressMessages=[];
   globalThis.chrome={runtime:{sendMessage:message=>{document.progressMessages.push(message);return Promise.resolve();}}};
-  globalThis.setTimeout=(callback,ms)=>{clock+=ms;if(options.delayed&&clock>=300000)document.addDelayedRow?.();if(options.cancelAfter&&clock>=options.cancelAfter)document.querySelectorAll('button').find(b=>b.textContent==='Cancel scan')?.click();if(options.restrictAfter&&clock>=options.restrictAfter&&!document.restricted){document.restricted=true;document.body.append(el('div',{role:'alert'},'Try again later'));}callback();return 0;};
+  globalThis.setTimeout=(callback,ms)=>{clock+=ms;if(options.delayed&&clock>=300000)document.addDelayedRow?.();if(options.diagnosticAfter&&clock>=options.diagnosticAfter)document.querySelectorAll('button').find(b=>b.textContent==='Save diagnostic'&&!b.disabled)?.click();if(options.cancelAfter&&clock>=options.cancelAfter)document.querySelectorAll('button').find(b=>b.textContent==='Cancel scan')?.click();if(options.restrictAfter&&clock>=options.restrictAfter&&!document.restricted){document.restricted=true;document.body.append(el('div',{role:'alert'},'Try again later'));}callback();return 0;};
   Date.now=()=>clock;
   try{return await fn();}
   finally{Object.assign(globalThis,{document:old.document,location:old.location,getComputedStyle:old.getComputedStyle,setTimeout:old.setTimeout,chrome:old.chrome});Date.now=old.now;}
@@ -205,4 +205,13 @@ test('linkless relationship rows are captured when avatar alt and visible userna
   const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
   assert.equal(result.ok,true,result.message);
   assert.deepEqual(result.items.map(x=>x.username),['alice','bob']);
+}));
+
+test('incomplete scan can save a local diagnostic without returning snapshot items',()=>withDom({modern:true,kind:'following',staticMismatch:true,diagnosticAfter:45000,cancelAfter:60000},async()=>{
+  const result=await instagramPage('scan',{owner:'myaccount',kind:'following'});
+  assert.equal(result.ok,false);assert.equal(result.items,undefined);
+  assert.equal(result.diagnostic.expected,3);
+  assert.deepEqual(result.diagnostic.collected,['alice','bob']);
+  assert.equal(result.diagnostic.owner,'myaccount');assert.equal(result.diagnostic.kind,'following');
+  assert.equal(result.diagnostic.endVerified,true);
 }));
